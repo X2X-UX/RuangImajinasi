@@ -11,6 +11,7 @@
   let activeFilter = 'all';
   let authMode = 'login';
   let searchQuery = '';
+  let editingPostId = null;
   let toastTimer;
   const openCommentIds = new Set();
   const openReplyCommentIds = new Set();
@@ -46,6 +47,19 @@
     name: profileName(authUser),
     ...person(profileName(authUser), authUser.id)
   } : null;
+
+  function illustrationStoragePath(publicUrl) {
+    if (!publicUrl) return null;
+    try {
+      const imageUrl = new URL(publicUrl);
+      const projectUrl = new URL(window.RI_SUPABASE_URL);
+      const prefix = `/storage/v1/object/public/${illustrationBucket}/`;
+      if (imageUrl.origin !== projectUrl.origin || !imageUrl.pathname.startsWith(prefix)) return null;
+      return decodeURIComponent(imageUrl.pathname.slice(prefix.length));
+    } catch {
+      return null;
+    }
+  }
 
   function paintSegment(context, stroke, from, to = from) {
     const x1 = from.x * drawingCanvas.width;
@@ -225,7 +239,7 @@
     const comments = post.comments;
     const author = person(post.author, post.userId);
     return `<article class="post-card" data-post-id="${esc(post.id)}">
-      <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div><button class="post-menu" aria-label="Opsi post">···</button></div>
+      <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div>${user?.id === post.userId ? `<div class="post-options"><button class="post-menu" data-action="menu" aria-label="Opsi post" aria-expanded="false">···</button><div class="post-menu-list" hidden><button type="button" data-action="edit">Edit post</button><button type="button" class="danger" data-action="delete">Hapus post</button></div></div>` : ""}</div>
       <div class="post-content"><span class="post-category ${categoryClass(post.category)}">${esc(post.category)}</span><h3>${esc(post.title)}</h3><p>${esc(post.body)}</p></div>
       ${post.illustrationUrl ? `<img class="post-illustration" src="${esc(post.illustrationUrl)}" alt="Ilustrasi untuk ${esc(post.title)}" loading="lazy" />` : ''}
       ${post.tags.length ? `<div class="post-tags">${post.tags.map(tag => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
@@ -398,6 +412,47 @@
           else await refreshPosts();
         };
       });
+      const menuButton = card.querySelector('[data-action="menu"]');
+      const menu = card.querySelector('.post-menu-list');
+      if (menuButton && menu) {
+        menuButton.onclick = () => {
+          const willOpen = menu.hidden;
+          document.querySelectorAll('.post-menu-list').forEach(item => { item.hidden = true; });
+          document.querySelectorAll('[data-action="menu"]').forEach(item => item.setAttribute('aria-expanded', 'false'));
+          menu.hidden = !willOpen;
+          menuButton.setAttribute('aria-expanded', String(willOpen));
+        };
+        card.querySelector('[data-action="edit"]').onclick = () => {
+          const post = posts.find(item => item.id === postId);
+          if (post) openComposer(post);
+        };
+        card.querySelector('[data-action="delete"]').onclick = async () => {
+          const user = currentUser();
+          const post = posts.find(item => item.id === postId);
+          if (!user || !post || post.userId !== user.id) return;
+          if (!window.confirm(`Hapus post “${post.title}”? Tindakan ini tidak bisa dibatalkan.`)) return;
+          const { data, error } = await supabase.from('posts')
+            .delete()
+            .eq('id', postId)
+            .eq('user_id', user.id)
+            .select('id')
+            .maybeSingle();
+          if (error) { toast(friendlyError(error)); return; }
+          if (!data) { toast('Post sudah tidak tersedia atau bukan milik akunmu.'); await refreshPosts(); return; }
+          const illustrationPath = illustrationStoragePath(post.illustrationUrl);
+          let cleanupFailed = false;
+          if (illustrationPath) {
+            try {
+              const { error: storageError } = await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
+              cleanupFailed = Boolean(storageError);
+            } catch { cleanupFailed = true; }
+          }
+          openCommentIds.delete(postId);
+          openReplyCommentIds.clear();
+          await refreshPosts();
+          toast(cleanupFailed ? 'Post terhapus, tetapi ilustrasinya belum berhasil dihapus.' : 'Post berhasil dihapus.');
+        };
+      }
       card.querySelectorAll('[data-action="reply"]').forEach(button => {
         button.onclick = () => {
           if (!requireLogin('membalas komentar')) return;
@@ -495,19 +550,32 @@
     finally { submit.disabled = false; }
   };
 
-  function openComposer() {
-    if (!requireLogin('membuat post')) return;
+  function openComposer(post = null) {
+    if (!requireLogin(post ? 'mengubah post' : 'membuat post')) return;
+    editingPostId = post?.id || null;
     byId('postForm').reset();
-    byId('charCount').textContent = '0 / 1600';
-    byId('postError').textContent = '';
+    byId('drawField').hidden = Boolean(post);
     byId('drawDisclosure').open = false;
     resetDrawing();
+    byId('postError').textContent = '';
+    byId('postModalTitle').textContent = post ? 'Edit post' : 'Bagikan isi pikiranmu';
+    byId('postModalSubtitle').textContent = post
+      ? 'Perbarui cerita yang sudah kamu bagikan.'
+      : 'Tulisanmu mungkin jadi awal percakapan yang berarti.';
+    byId('postForm').querySelector('[type="submit"]').textContent = post ? 'Simpan perubahan' : 'Terbitkan cerita';
+    if (post) {
+      byId('postTitle').value = post.title;
+      byId('postBody').value = post.body;
+      byId('postCategory').value = post.category;
+      byId('postTags').value = post.tags.join(', ');
+    }
+    byId('charCount').textContent = `${byId('postBody').value.length} / 1600`;
     showModal('postBackdrop');
   }
-  byId('composeTrigger').onclick = openComposer;
-  byId('promptButton').onclick = openComposer;
-  byId('mobileCompose').onclick = openComposer;
-  byId('postBody').addEventListener('input', event => byId('charCount').textContent = `${event.target.value.length} / 1600`);
+  byId('composeTrigger').onclick = () => openComposer();
+  byId('promptButton').onclick = () => openComposer();
+  byId('mobileCompose').onclick = () => openComposer();
+    byId('postBody').addEventListener('input', event => byId('charCount').textContent = `${event.target.value.length} / 1600`);
 
   document.querySelectorAll('[data-draw-color]').forEach(button => button.addEventListener('click', () => {
     drawingColor = button.dataset.drawColor;
@@ -567,7 +635,7 @@
 
   byId('postForm').onsubmit = async event => {
     event.preventDefault();
-    if (!requireLogin('membuat post')) return;
+    if (!requireLogin(editingPostId ? 'mengubah post' : 'membuat post')) return;
     const title = byId('postTitle').value.trim();
     const body = byId('postBody').value.trim();
     const errorEl = byId('postError');
@@ -577,29 +645,41 @@
     }
     const tags = byId('postTags').value.split(',').map(tag => tag.trim().replace(/^#/, '')).filter(Boolean).slice(0, 5);
     const submit = byId('postForm').querySelector('[type="submit"]');
+    const wasEditing = Boolean(editingPostId);
     submit.disabled = true;
     errorEl.textContent = '';
-    let illustrationUrl = null;
     let illustrationPath = null;
     try {
       const user = currentUser();
-      if (drawingStrokes.length) {
-        illustrationPath = `${user.id}/${crypto.randomUUID()}.png`;
-        const { error: uploadError } = await supabase.storage
-          .from(illustrationBucket)
-          .upload(illustrationPath, await canvasBlob(), {
-            cacheControl: '3600', contentType: 'image/png', upsert: false
-          });
-        if (uploadError) throw uploadError;
-        illustrationUrl = supabase.storage.from(illustrationBucket).getPublicUrl(illustrationPath).data.publicUrl;
-      }
-      const { error } = await supabase.from('posts').insert({
-        user_id: user.id, title, body, category: byId('postCategory').value, tags,
-        illustration_url: illustrationUrl
-      });
-      if (error) {
-        if (illustrationPath) await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
-        throw error;
+      const changes = { title, body, category: byId('postCategory').value, tags };
+      if (editingPostId) {
+        const { data, error } = await supabase.from('posts')
+          .update(changes)
+          .eq('id', editingPostId)
+          .eq('user_id', user.id)
+          .select('id')
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) throw new Error('Post tidak tersedia atau bukan milik akunmu.');
+      } else {
+        let illustrationUrl = null;
+        if (drawingStrokes.length) {
+          illustrationPath = `${user.id}/${crypto.randomUUID()}.png`;
+          const { error: uploadError } = await supabase.storage
+            .from(illustrationBucket)
+            .upload(illustrationPath, await canvasBlob(), {
+              cacheControl: '3600', contentType: 'image/png', upsert: false
+            });
+          if (uploadError) throw uploadError;
+          illustrationUrl = supabase.storage.from(illustrationBucket).getPublicUrl(illustrationPath).data.publicUrl;
+        }
+        const { error } = await supabase.from('posts').insert({
+          ...changes, user_id: user.id, illustration_url: illustrationUrl
+        });
+        if (error) {
+          if (illustrationPath) await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
+          throw error;
+        }
       }
     } catch (error) {
       errorEl.textContent = friendlyError(error);
@@ -607,6 +687,7 @@
       return;
     }
     submit.disabled = false;
+    editingPostId = null;
     hideModal('postBackdrop');
     activeFilter = 'all';
     searchQuery = '';
@@ -614,7 +695,7 @@
     setFilter('all');
     await refreshPosts();
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    toast('Ceritamu sudah terbit. Terima kasih sudah berbagi!');
+    toast(wasEditing ? 'Perubahan post berhasil disimpan.' : 'Ceritamu sudah terbit. Terima kasih sudah berbagi!');
   };
 
   byId('searchInput').addEventListener('input', event => {
@@ -647,4 +728,5 @@
 
   init();
 })();
+
 
