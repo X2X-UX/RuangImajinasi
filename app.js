@@ -1,0 +1,591 @@
+(() => {
+  const configured = Boolean(window.supabase?.createClient && window.RI_SUPABASE_URL && window.RI_SUPABASE_KEY);
+  const supabase = configured ? window.supabase.createClient(window.RI_SUPABASE_URL, window.RI_SUPABASE_KEY) : null;
+  const illustrationBucket = 'post-illustrations';
+  const palette = [
+    ['#e8eee5', '#496b50'], ['#f1e4e1', '#a6685e'],
+    ['#ece6f1', '#796791'], ['#e3eaf0', '#587286']
+  ];
+  let authUser = null;
+  let posts = [];
+  let activeFilter = 'all';
+  let authMode = 'login';
+  let searchQuery = '';
+  let toastTimer;
+  const openCommentIds = new Set();
+  const drawingCanvas = document.getElementById('drawCanvas');
+  const drawingContext = drawingCanvas.getContext('2d');
+  let drawingStrokes = [];
+  let activeStroke = null;
+  let drawingColor = '#315e46';
+  let eraserActive = false;
+
+  const byId = id => document.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+  const initials = name => String(name || '').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase() || 'RI';
+  const profileName = user => user?.user_metadata?.display_name || user?.email?.split('@')[0] || 'Anggota';
+  const avatarColors = key => {
+    let hash = 0;
+    for (const char of String(key || '')) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    return palette[hash % palette.length];
+  };
+  const person = (name, id) => {
+    const [background, foreground] = avatarColors(id || name);
+    return { name, initials: initials(name), background, foreground };
+  };
+  const avatarHTML = (personData, size = '') => {
+    const data = personData || person('Ruang Imajinasi', 'ri');
+    return `<div class="avatar ${size}" style="background:${esc(data.background)};color:${esc(data.foreground)}">${esc(data.initials || initials(data.name))}</div>`;
+  };
+  const currentUser = () => authUser ? {
+    id: authUser.id,
+    email: authUser.email,
+    name: profileName(authUser),
+    ...person(profileName(authUser), authUser.id)
+  } : null;
+
+  function paintSegment(context, stroke, from, to = from) {
+    const x1 = from.x * drawingCanvas.width;
+    const y1 = from.y * drawingCanvas.height;
+    const x2 = to.x * drawingCanvas.width;
+    const y2 = to.y * drawingCanvas.height;
+    context.globalCompositeOperation = 'source-over';
+    context.strokeStyle = stroke.erase ? '#ffffff' : stroke.color;
+    context.fillStyle = stroke.erase ? '#ffffff' : stroke.color;
+    context.lineWidth = stroke.width;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    if (x1 === x2 && y1 === y2) {
+      context.beginPath();
+      context.arc(x1, y1, stroke.width / 2, 0, Math.PI * 2);
+      context.fill();
+      return;
+    }
+    context.beginPath();
+    context.moveTo(x1, y1);
+    context.lineTo(x2, y2);
+    context.stroke();
+  }
+
+  function redrawCanvas() {
+    drawingContext.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    drawingContext.fillStyle = '#ffffff';
+    drawingContext.fillRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    for (const stroke of drawingStrokes) {
+      if (!stroke.points.length) continue;
+      paintSegment(drawingContext, stroke, stroke.points[0]);
+      for (let index = 1; index < stroke.points.length; index++) {
+        paintSegment(drawingContext, stroke, stroke.points[index - 1], stroke.points[index]);
+      }
+    }
+    byId('undoDrawing').disabled = drawingStrokes.length === 0;
+    byId('clearDrawing').disabled = drawingStrokes.length === 0;
+    byId('drawHint').textContent = drawingStrokes.length
+      ? 'Ilustrasi ini akan tampil bersama post-mu.'
+      : 'Gunakan mouse, stylus, atau sentuhan untuk menggambar.';
+  }
+
+  function resetDrawing() {
+    drawingStrokes = [];
+    activeStroke = null;
+    eraserActive = false;
+    byId('eraserButton').classList.remove('selected');
+    byId('eraserButton').setAttribute('aria-pressed', 'false');
+    redrawCanvas();
+  }
+
+  function canvasBlob() {
+    return new Promise((resolve, reject) => drawingCanvas.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(new Error('Kanvas tidak bisa diekspor. Coba gambar ulang.'));
+    }, 'image/png'));
+  }
+
+  function toast(message) {
+    const el = byId('toast');
+    el.textContent = message;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  }
+
+  function showModal(id) {
+    byId(id).classList.add('show');
+    document.body.style.overflow = 'hidden';
+    setTimeout(() => byId(id === 'authBackdrop' ? 'authEmail' : 'postTitle')?.focus(), 70);
+  }
+
+  function hideModal(id) {
+    byId(id).classList.remove('show');
+    if (!document.querySelector('.modal-backdrop.show')) document.body.style.overflow = '';
+  }
+
+  function showAuth(mode = 'login') {
+    setAuthMode(mode);
+    showModal('authBackdrop');
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    document.querySelectorAll('.auth-tab').forEach(tab => tab.classList.toggle('active', tab.dataset.authMode === mode));
+    byId('nameField').hidden = mode === 'login';
+    byId('authName').required = mode === 'register';
+    byId('authPassword').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+    byId('authTitle').textContent = mode === 'login' ? 'Selamat datang kembali' : 'Temukan ruangmu';
+    byId('authSubtitle').textContent = mode === 'login'
+      ? 'Masuk untuk berbagi cerita dan ikut percakapan.'
+      : 'Buat akun gratis dan mulai berbagi ide.';
+    byId('authSubmit').textContent = mode === 'login' ? 'Masuk ke Ruang Imajinasi' : 'Buat akun & masuk';
+    byId('authError').textContent = '';
+  }
+
+  function setSetupNotice(message = '') {
+    const notice = byId('setupNotice');
+    notice.hidden = !message;
+    notice.textContent = message;
+  }
+
+  function friendlyError(error) {
+    const message = String(error?.message || 'Terjadi kesalahan. Coba lagi.');
+    if (/Invalid login credentials/i.test(message)) return 'Email atau kata sandi belum cocok.';
+    if (/Email not confirmed/i.test(message)) return 'Verifikasi emailmu terlebih dahulu, lalu masuk kembali.';
+    if (/relation .* does not exist|column .* does not exist|schema cache/i.test(message)) return 'Skema database belum terbaru. Jalankan versi terbaru supabase/schema.sql di SQL Editor proyek Supabase.';
+    if (/bucket not found|storage.*policy|object.*permission/i.test(message)) return 'Penyimpanan ilustrasi belum siap. Jalankan versi terbaru supabase/schema.sql di SQL Editor.';
+    if (/row-level security|permission denied/i.test(message)) return 'Akses ditolak oleh kebijakan database. Pastikan supabase/schema.sql sudah dijalankan.';
+    return message;
+  }
+
+  function renderHeader() {
+    const user = currentUser();
+    const actions = byId('topActions');
+    if (!user) {
+      actions.innerHTML = '<button class="button button-quiet" id="loginButton">Masuk</button><button class="button button-primary" id="registerButton">Buat akun</button>';
+      byId('loginButton').onclick = () => showAuth('login');
+      byId('registerButton').onclick = () => showAuth('register');
+      byId('composeAvatar').innerHTML = avatarHTML(person('Kamu', 'guest'));
+      return;
+    }
+    actions.innerHTML = `<button class="icon-button" aria-label="Notifikasi"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-dot"></span></button><button class="account-button" id="accountButton">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
+    byId('accountButton').onclick = async () => {
+      const { error } = await supabase.auth.signOut();
+      if (error) toast(friendlyError(error));
+      else toast('Kamu sudah keluar. Sampai jumpa lagi!');
+    };
+    byId('composeAvatar').innerHTML = avatarHTML(user);
+  }
+
+  function timeAgo(value) {
+    const time = typeof value === 'number' ? value : new Date(value).getTime();
+    const minutes = Math.max(1, Math.floor((Date.now() - time) / 60000));
+    if (minutes < 60) return `${minutes} mnt lalu`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} jam lalu`;
+    const days = Math.floor(hours / 24);
+    if (days < 7) return `${days} hari lalu`;
+    return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(time);
+  }
+
+  function categoryClass(category) {
+    return category === 'Pemikiran' ? 'green' : category === 'Seni' ? 'orange' : '';
+  }
+
+  function engagementScore(post) {
+    return post.likedBy.length + post.comments.length + post.comments.reduce((total, comment) => total + comment.likedBy.length, 0);
+  }
+
+  function renderPost(post) {
+    const user = currentUser();
+    const liked = user && post.likedBy.includes(user.id);
+    const comments = post.comments;
+    const author = person(post.author, post.userId);
+    return `<article class="post-card" data-post-id="${esc(post.id)}">
+      <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div><button class="post-menu" aria-label="Opsi post">···</button></div>
+      <div class="post-content"><span class="post-category ${categoryClass(post.category)}">${esc(post.category)}</span><h3>${esc(post.title)}</h3><p>${esc(post.body)}</p></div>
+      ${post.illustrationUrl ? `<img class="post-illustration" src="${esc(post.illustrationUrl)}" alt="Ilustrasi untuk ${esc(post.title)}" loading="lazy" />` : ''}
+      ${post.tags.length ? `<div class="post-tags">${post.tags.map(tag => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
+      <div class="post-actions">
+        <button class="post-action ${liked ? 'liked' : ''}" data-action="like" aria-label="Sukai post"><svg viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}"><path d="M20.8 8.8c0 4.2-8.8 10-8.8 10s-8.8-5.8-8.8-10A4.8 4.8 0 0 1 12 6.1a4.8 4.8 0 0 1 8.8 2.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${post.likedBy.length} suka</button>
+        <button class="post-action comments" data-action="comments"><svg viewBox="0 0 24 24" fill="none"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-1 2v-5.5a7.5 7.5 0 1 1 16-4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${comments.length} komentar</button>
+        <button class="post-action" data-action="share"><svg viewBox="0 0 24 24" fill="none"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Bagikan</button>
+      </div>
+      <div class="comments-panel ${openCommentIds.has(post.id) ? 'open' : ''}" id="comments-${esc(post.id)}">
+        <div class="comment-list">${comments.map(comment => { const commentLiked = user && comment.likedBy.includes(user.id); return `<div class="comment">${avatarHTML(person(comment.author, comment.userId), 'tiny')}<div class="comment-body"><div class="comment-top"><strong>${esc(comment.author)}</strong><time>${timeAgo(comment.createdAt)}</time></div><p>${esc(comment.body)}</p><button type="button" class="comment-like ${commentLiked ? 'liked' : ''}" data-action="comment-like" data-comment-id="${esc(comment.id)}" aria-pressed="${Boolean(commentLiked)}">♡ ${comment.likedBy.length} suka</button></div></div>`; }).join('') || '<div style="font-size:11px;color:#9a9f97">Belum ada komentar. Mulai percakapannya, yuk.</div>'}</div>
+        ${user ? `<form class="comment-form" data-post-id="${esc(post.id)}">${avatarHTML(user, 'tiny')}<input class="comment-input" name="comment" placeholder="Tulis komentar yang baik..." maxlength="500" required aria-label="Tulis komentar"/><button class="comment-submit" aria-label="Kirim komentar"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>` : '<p class="comment-gate"><button data-login-comment>Masuk</button> untuk menulis komentar.</p>'}
+      </div>
+    </article>`;
+  }
+
+  function render() {
+    renderHeader();
+    const filtered = posts.filter(post =>
+      (activeFilter === 'all' || post.category === activeFilter) &&
+      (!searchQuery || `${post.author} ${post.title} ${post.body} ${post.tags.join(' ')}`.toLowerCase().includes(searchQuery))
+    );
+    const sorted = [...filtered].sort((a, b) => {
+      if (byId('sortSelect').value === 'popular') {
+        const byEngagement = engagementScore(b) - engagementScore(a);
+        if (byEngagement) return byEngagement;
+      }
+      return new Date(b.createdAt) - new Date(a.createdAt);
+    });
+    byId('feedHeading').textContent = activeFilter === 'all' ? 'Cerita dari ruang ini' : `Ruang ${activeFilter}`;
+    byId('feed').innerHTML = sorted.length ? sorted.map(renderPost).join('') : `<div class="empty-state"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3.5c1.4 4.3 3 6.1 8.5 8.5-5.5 2.3-7.1 4.1-8.5 8.5-1.4-4.4-3-6.2-8.5-8.5 5.5-2.4 7.1-4.2 8.5-8.5Z" stroke="currentColor" stroke-width="1.5"/></svg></div><strong>${searchQuery ? 'Belum ada cerita yang cocok' : 'Ruang ini masih menunggu ceritamu'}</strong><p>${searchQuery ? 'Coba kata kunci lain untuk menemukan inspirasi.' : 'Jadilah yang pertama membagikan sesuatu di sini.'}</p></div>`;
+    bindPostActions();
+  }
+
+  async function refreshPosts() {
+    if (!supabase) return;
+    const { data: postRows, error: postError } = await supabase
+      .from('posts')
+      .select('id,user_id,title,body,category,tags,illustration_url,created_at')
+      .order('created_at', { ascending: false });
+    if (postError) {
+      setSetupNotice(`Belum bisa memuat post: ${friendlyError(postError)}`);
+      posts = [];
+      render();
+      return;
+    }
+    const postIds = postRows.map(post => post.id);
+    if (!postIds.length) {
+      posts = [];
+      setSetupNotice('');
+      render();
+      return;
+    }
+    const userIds = [...new Set(postRows.map(post => post.user_id))];
+    const [profileResult, commentResult, likeResult] = await Promise.all([
+      supabase.from('profiles').select('id,display_name').in('id', userIds),
+      supabase.from('comments').select('id,post_id,user_id,body,created_at').in('post_id', postIds).order('created_at', { ascending: true }),
+      supabase.from('post_likes').select('post_id,user_id').in('post_id', postIds)
+    ]);
+    const failed = [profileResult, commentResult, likeResult].find(result => result.error);
+    if (failed) {
+      setSetupNotice(`Belum bisa memuat detail cerita: ${friendlyError(failed.error)}`);
+      posts = [];
+      render();
+      return;
+    }
+    const commentRows = commentResult.data || [];
+    let commentLikeRows = [];
+    const commentIds = commentRows.map(comment => comment.id);
+    if (commentIds.length) {
+      const commentLikeResult = await supabase.from('comment_likes').select('comment_id,user_id').in('comment_id', commentIds);
+      if (commentLikeResult.error) {
+        setSetupNotice(`Belum bisa memuat interaksi komentar: ${friendlyError(commentLikeResult.error)}`);
+        posts = [];
+        render();
+        return;
+      }
+      commentLikeRows = commentLikeResult.data || [];
+    }
+    const likesByComment = new Map();
+    for (const like of commentLikeRows) {
+      if (!likesByComment.has(like.comment_id)) likesByComment.set(like.comment_id, []);
+      likesByComment.get(like.comment_id).push(like.user_id);
+    }
+    const commentUserIds = [...new Set(commentRows.map(comment => comment.user_id))];
+    const extraIds = commentUserIds.filter(id => !userIds.includes(id));
+    let commentProfiles = [];
+    if (extraIds.length) {
+      const extraResult = await supabase.from('profiles').select('id,display_name').in('id', extraIds);
+      if (extraResult.error) {
+        setSetupNotice(`Belum bisa memuat profil komentar: ${friendlyError(extraResult.error)}`);
+        posts = [];
+        render();
+        return;
+      }
+      commentProfiles = extraResult.data || [];
+    }
+    const profiles = new Map([...(profileResult.data || []), ...commentProfiles].map(profile => [profile.id, profile.display_name]));
+    const commentsByPost = new Map();
+    for (const comment of commentRows) {
+      if (!commentsByPost.has(comment.post_id)) commentsByPost.set(comment.post_id, []);
+      commentsByPost.get(comment.post_id).push({
+        id: comment.id, userId: comment.user_id, author: profiles.get(comment.user_id) || 'Anggota',
+        body: comment.body, createdAt: comment.created_at, likedBy: likesByComment.get(comment.id) || []
+      });
+    }
+    const likesByPost = new Map();
+    for (const like of likeResult.data || []) {
+      if (!likesByPost.has(like.post_id)) likesByPost.set(like.post_id, []);
+      likesByPost.get(like.post_id).push(like.user_id);
+    }
+    posts = postRows.map(post => ({
+      id: post.id, userId: post.user_id, author: profiles.get(post.user_id) || 'Anggota',
+      title: post.title, body: post.body, category: post.category,
+      tags: post.tags || [], illustrationUrl: post.illustration_url, createdAt: post.created_at,
+      comments: commentsByPost.get(post.id) || [], likedBy: likesByPost.get(post.id) || []
+    }));
+    setSetupNotice('');
+    render();
+  }
+
+  function requireLogin(action) {
+    if (!supabase) {
+      setSetupNotice('Tambahkan URL dan publishable key Supabase yang valid di supabase-config.js untuk mengaktifkan akun.');
+      toast('Koneksi Supabase belum disiapkan.');
+      return false;
+    }
+    if (currentUser()) return true;
+    showAuth('login');
+    toast(`Masuk atau buat akun untuk ${action}.`);
+    return false;
+  }
+
+  async function bindPostActions() {
+    document.querySelectorAll('.post-card').forEach(card => {
+      const postId = card.dataset.postId;
+      card.querySelector('[data-action="like"]').onclick = async () => {
+        if (!requireLogin('menyukai post')) return;
+        const user = currentUser();
+        const liked = posts.find(post => post.id === postId)?.likedBy.includes(user.id);
+        const result = liked
+          ? await supabase.from('post_likes').delete().eq('post_id', postId).eq('user_id', user.id)
+          : await supabase.from('post_likes').insert({ post_id: postId, user_id: user.id });
+        if (result.error) toast(friendlyError(result.error));
+        else await refreshPosts();
+      };
+      card.querySelectorAll('[data-action="comment-like"]').forEach(button => {
+        button.onclick = async () => {
+          if (!requireLogin('menyukai komentar')) return;
+          const user = currentUser();
+          const commentId = button.dataset.commentId;
+          const comment = posts.flatMap(post => post.comments).find(item => item.id === commentId);
+          if (!comment) return;
+          const liked = comment.likedBy.includes(user.id);
+          const result = liked
+            ? await supabase.from('comment_likes').delete().eq('comment_id', commentId).eq('user_id', user.id)
+            : await supabase.from('comment_likes').insert({ comment_id: commentId, user_id: user.id });
+          if (result.error) toast(friendlyError(result.error));
+          else await refreshPosts();
+        };
+      });
+      card.querySelector('[data-action="comments"]').onclick = () => {
+        const panel = byId(`comments-${CSS.escape(postId)}`);
+        panel.classList.toggle('open');
+        if (panel.classList.contains('open')) openCommentIds.add(postId);
+        else openCommentIds.delete(postId);
+      };
+      card.querySelector('[data-action="share"]').onclick = async () => {
+        const url = `${location.href.split('#')[0]}#post-${encodeURIComponent(postId)}`;
+        try { await navigator.clipboard.writeText(url); toast('Tautan post disalin.'); }
+        catch { toast('Salin tautan dari bilah alamat untuk membagikan post ini.'); }
+      };
+      const form = card.querySelector('.comment-form');
+      if (form) form.onsubmit = async event => {
+        event.preventDefault();
+        if (!requireLogin('berkomentar')) return;
+        const body = form.elements.comment.value.trim();
+        if (!body) return;
+        const { error } = await supabase.from('comments').insert({ post_id: postId, user_id: currentUser().id, body });
+        if (error) { toast(friendlyError(error)); return; }
+        openCommentIds.add(postId);
+        await refreshPosts();
+      };
+      const gate = card.querySelector('[data-login-comment]');
+      if (gate) gate.onclick = () => showAuth('login');
+    });
+  }
+
+  function setFilter(filter) {
+    activeFilter = filter;
+    document.querySelectorAll('[data-filter]').forEach(el => el.classList.toggle('active', el.dataset.filter === filter));
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  document.querySelectorAll('[data-filter]').forEach(el => el.addEventListener('click', () => setFilter(el.dataset.filter)));
+  document.querySelectorAll('[data-close]').forEach(el => el.addEventListener('click', () => hideModal(el.dataset.close)));
+  document.querySelectorAll('.modal-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => {
+    if (event.target === backdrop) hideModal(backdrop.id);
+  }));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') document.querySelectorAll('.modal-backdrop.show').forEach(el => hideModal(el.id));
+  });
+  document.querySelectorAll('[data-auth-mode]').forEach(button => button.onclick = () => setAuthMode(button.dataset.authMode));
+
+  byId('authForm').onsubmit = async event => {
+    event.preventDefault();
+    const errorEl = byId('authError');
+    const submit = byId('authSubmit');
+    const email = byId('authEmail').value.trim().toLowerCase();
+    const password = byId('authPassword').value;
+    const name = byId('authName').value.trim();
+    if (!supabase) { errorEl.textContent = 'Koneksi Supabase belum dikonfigurasi.'; return; }
+    if (authMode === 'register' && name.length < 2) { errorEl.textContent = 'Nama minimal 2 karakter.'; return; }
+    submit.disabled = true;
+    errorEl.textContent = '';
+    try {
+      if (authMode === 'register') {
+        const { data, error } = await supabase.auth.signUp({
+          email, password, options: { data: { display_name: name } }
+        });
+        if (error) throw error;
+        hideModal('authBackdrop');
+        if (data.session) toast(`Selamat datang, ${name}!`);
+        else toast('Akun dibuat. Periksa email untuk verifikasi, lalu masuk.');
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        hideModal('authBackdrop');
+        toast('Kamu berhasil masuk. Selamat datang kembali!');
+      }
+    } catch (error) { errorEl.textContent = friendlyError(error); }
+    finally { submit.disabled = false; }
+  };
+
+  function openComposer() {
+    if (!requireLogin('membuat post')) return;
+    byId('postForm').reset();
+    byId('charCount').textContent = '0 / 1600';
+    byId('postError').textContent = '';
+    byId('drawDisclosure').open = false;
+    resetDrawing();
+    showModal('postBackdrop');
+  }
+  byId('composeTrigger').onclick = openComposer;
+  byId('promptButton').onclick = openComposer;
+  byId('mobileCompose').onclick = openComposer;
+  byId('postBody').addEventListener('input', event => byId('charCount').textContent = `${event.target.value.length} / 1600`);
+
+  document.querySelectorAll('[data-draw-color]').forEach(button => button.addEventListener('click', () => {
+    drawingColor = button.dataset.drawColor;
+    eraserActive = false;
+    byId('eraserButton').classList.remove('selected');
+    byId('eraserButton').setAttribute('aria-pressed', 'false');
+    document.querySelectorAll('[data-draw-color]').forEach(colorButton => colorButton.classList.toggle('selected', colorButton === button));
+  }));
+  byId('eraserButton').addEventListener('click', () => {
+    eraserActive = !eraserActive;
+    byId('eraserButton').classList.toggle('selected', eraserActive);
+    byId('eraserButton').setAttribute('aria-pressed', String(eraserActive));
+  });
+  byId('undoDrawing').addEventListener('click', () => {
+    drawingStrokes.pop();
+    redrawCanvas();
+  });
+  byId('clearDrawing').addEventListener('click', () => {
+    drawingStrokes = [];
+    redrawCanvas();
+  });
+  drawingCanvas.addEventListener('pointerdown', event => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    const bounds = drawingCanvas.getBoundingClientRect();
+    const point = {
+      x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+      y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
+    };
+    activeStroke = {
+      color: drawingColor,
+      erase: eraserActive,
+      width: Number(byId('drawSize').value),
+      points: [point]
+    };
+    drawingStrokes.push(activeStroke);
+    drawingCanvas.setPointerCapture(event.pointerId);
+    paintSegment(drawingContext, activeStroke, point);
+    redrawCanvas();
+  });
+  drawingCanvas.addEventListener('pointermove', event => {
+    if (!activeStroke) return;
+    event.preventDefault();
+    const bounds = drawingCanvas.getBoundingClientRect();
+    const point = {
+      x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+      y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
+    };
+    const previous = activeStroke.points[activeStroke.points.length - 1];
+    activeStroke.points.push(point);
+    paintSegment(drawingContext, activeStroke, previous, point);
+  });
+  const finishStroke = () => { activeStroke = null; };
+  drawingCanvas.addEventListener('pointerup', finishStroke);
+  drawingCanvas.addEventListener('pointercancel', finishStroke);
+  redrawCanvas();
+
+  byId('postForm').onsubmit = async event => {
+    event.preventDefault();
+    if (!requireLogin('membuat post')) return;
+    const title = byId('postTitle').value.trim();
+    const body = byId('postBody').value.trim();
+    const errorEl = byId('postError');
+    if (title.length < 4 || body.length < 12) {
+      errorEl.textContent = 'Judul minimal 4 karakter dan ceritamu minimal 12 karakter.';
+      return;
+    }
+    const tags = byId('postTags').value.split(',').map(tag => tag.trim().replace(/^#/, '')).filter(Boolean).slice(0, 5);
+    const submit = byId('postForm').querySelector('[type="submit"]');
+    submit.disabled = true;
+    errorEl.textContent = '';
+    let illustrationUrl = null;
+    let illustrationPath = null;
+    try {
+      const user = currentUser();
+      if (drawingStrokes.length) {
+        illustrationPath = `${user.id}/${crypto.randomUUID()}.png`;
+        const { error: uploadError } = await supabase.storage
+          .from(illustrationBucket)
+          .upload(illustrationPath, await canvasBlob(), {
+            cacheControl: '3600', contentType: 'image/png', upsert: false
+          });
+        if (uploadError) throw uploadError;
+        illustrationUrl = supabase.storage.from(illustrationBucket).getPublicUrl(illustrationPath).data.publicUrl;
+      }
+      const { error } = await supabase.from('posts').insert({
+        user_id: user.id, title, body, category: byId('postCategory').value, tags,
+        illustration_url: illustrationUrl
+      });
+      if (error) {
+        if (illustrationPath) await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
+        throw error;
+      }
+    } catch (error) {
+      errorEl.textContent = friendlyError(error);
+      submit.disabled = false;
+      return;
+    }
+    submit.disabled = false;
+    hideModal('postBackdrop');
+    activeFilter = 'all';
+    searchQuery = '';
+    byId('searchInput').value = '';
+    setFilter('all');
+    await refreshPosts();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    toast('Ceritamu sudah terbit. Terima kasih sudah berbagi!');
+  };
+
+  byId('searchInput').addEventListener('input', event => {
+    searchQuery = event.target.value.trim().toLowerCase();
+    render();
+  });
+  byId('sortSelect').addEventListener('change', render);
+  document.querySelectorAll('.follow-btn').forEach(button => button.onclick = () => {
+    if (!requireLogin('mengikuti anggota')) return;
+    toast('Fitur mengikuti anggota akan segera hadir.');
+  });
+
+  async function init() {
+    if (!supabase) {
+      setSetupNotice('Tambahkan URL dan publishable key Supabase yang valid di supabase-config.js untuk mengaktifkan akun.');
+      render();
+      return;
+    }
+    const { data, error } = await supabase.auth.getSession();
+    if (error) setSetupNotice(`Tidak bisa memeriksa sesi: ${friendlyError(error)}`);
+    authUser = data?.session?.user || null;
+    render();
+    await refreshPosts();
+    supabase.auth.onAuthStateChange((_event, session) => {
+      authUser = session?.user || null;
+      render();
+      setTimeout(() => refreshPosts(), 0);
+    });
+  }
+
+  init();
+})();
+
