@@ -239,7 +239,7 @@
     const comments = post.comments;
     const author = person(post.author, post.userId);
     return `<article class="post-card" data-post-id="${esc(post.id)}">
-      <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div>${user?.id === post.userId ? `<div class="post-options"><button class="post-menu" data-action="menu" aria-label="Opsi post" aria-expanded="false">···</button><div class="post-menu-list" hidden><button type="button" data-action="edit">Edit post</button><button type="button" class="danger" data-action="delete">Hapus post</button></div></div>` : ""}</div>
+      <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div>${user?.id === post.userId ? `<div class="post-owner-actions"><button type="button" data-action="edit">Edit</button><button type="button" class="danger" data-action="delete">Hapus</button></div>` : ''}</div>
       <div class="post-content"><span class="post-category ${categoryClass(post.category)}">${esc(post.category)}</span><h3>${esc(post.title)}</h3><p>${esc(post.body)}</p></div>
       ${post.illustrationUrl ? `<img class="post-illustration" src="${esc(post.illustrationUrl)}" alt="Ilustrasi untuk ${esc(post.title)}" loading="lazy" />` : ''}
       ${post.tags.length ? `<div class="post-tags">${post.tags.map(tag => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
@@ -412,47 +412,39 @@
           else await refreshPosts();
         };
       });
-      const menuButton = card.querySelector('[data-action="menu"]');
-      const menu = card.querySelector('.post-menu-list');
-      if (menuButton && menu) {
-        menuButton.onclick = () => {
-          const willOpen = menu.hidden;
-          document.querySelectorAll('.post-menu-list').forEach(item => { item.hidden = true; });
-          document.querySelectorAll('[data-action="menu"]').forEach(item => item.setAttribute('aria-expanded', 'false'));
-          menu.hidden = !willOpen;
-          menuButton.setAttribute('aria-expanded', String(willOpen));
-        };
-        card.querySelector('[data-action="edit"]').onclick = () => {
-          const post = posts.find(item => item.id === postId);
-          if (post) openComposer(post);
-        };
-        card.querySelector('[data-action="delete"]').onclick = async () => {
-          const user = currentUser();
-          const post = posts.find(item => item.id === postId);
-          if (!user || !post || post.userId !== user.id) return;
-          if (!window.confirm(`Hapus post “${post.title}”? Tindakan ini tidak bisa dibatalkan.`)) return;
-          const { data, error } = await supabase.from('posts')
-            .delete()
-            .eq('id', postId)
-            .eq('user_id', user.id)
-            .select('id')
-            .maybeSingle();
-          if (error) { toast(friendlyError(error)); return; }
-          if (!data) { toast('Post sudah tidak tersedia atau bukan milik akunmu.'); await refreshPosts(); return; }
-          const illustrationPath = illustrationStoragePath(post.illustrationUrl);
-          let cleanupFailed = false;
-          if (illustrationPath) {
-            try {
-              const { error: storageError } = await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
-              cleanupFailed = Boolean(storageError);
-            } catch { cleanupFailed = true; }
-          }
-          openCommentIds.delete(postId);
-          openReplyCommentIds.clear();
-          await refreshPosts();
-          toast(cleanupFailed ? 'Post terhapus, tetapi ilustrasinya belum berhasil dihapus.' : 'Post berhasil dihapus.');
-        };
-      }
+      const editButton = card.querySelector('[data-action="edit"]');
+      if (editButton) editButton.onclick = () => {
+        const user = currentUser();
+        const post = posts.find(item => item.id === postId);
+        if (user && post?.userId === user.id) openComposer(post);
+      };
+      const deleteButton = card.querySelector('[data-action="delete"]');
+      if (deleteButton) deleteButton.onclick = async () => {
+        const user = currentUser();
+        const post = posts.find(item => item.id === postId);
+        if (!user || !post || post.userId !== user.id) return;
+        if (!window.confirm(`Hapus post “${post.title}”? Tindakan ini tidak bisa dibatalkan.`)) return;
+        const { data, error } = await supabase.from('posts')
+          .delete()
+          .eq('id', postId)
+          .eq('user_id', user.id)
+          .select('id')
+          .maybeSingle();
+        if (error) { toast(friendlyError(error)); return; }
+        if (!data) { toast('Post sudah tidak tersedia atau bukan milik akunmu.'); await refreshPosts(); return; }
+        const illustrationPath = illustrationStoragePath(post.illustrationUrl);
+        let cleanupFailed = false;
+        if (illustrationPath) {
+          try {
+            const { error: storageError } = await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
+            cleanupFailed = Boolean(storageError);
+          } catch { cleanupFailed = true; }
+        }
+        openCommentIds.delete(postId);
+        openReplyCommentIds.clear();
+        await refreshPosts();
+        toast(cleanupFailed ? 'Post terhapus, tetapi ilustrasinya belum berhasil dihapus.' : 'Post berhasil dihapus.');
+      };
       card.querySelectorAll('[data-action="reply"]').forEach(button => {
         button.onclick = () => {
           if (!requireLogin('membalas komentar')) return;
