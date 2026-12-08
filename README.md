@@ -1,0 +1,29 @@
+# Ruang Imajinasi
+
+Ruang komunitas untuk berbagi cerita, pemikiran, dan ilustrasi, lalu saling menanggapi lewat komentar.
+
+## Fitur
+
+- Daftar dan masuk dengan Supabase Auth.
+- Buat post, komentar, suka post, dan suka komentar.
+- Urutkan post populer dari total suka post, komentar, dan suka komentar.
+- Gambar ilustrasi opsional di kanvas sentuh atau mouse; hasil disimpan di Supabase Storage.
+- Cari post dan filter berdasarkan kategori.
+
+## Menjalankan lokal
+
+```powershell
+python -m http.server 5173
+```
+
+Buka `http://localhost:5173`.
+
+## Menyiapkan Supabase
+
+1. Jalankan [`supabase/schema.sql`](supabase/schema.sql) di SQL Editor proyek.
+2. Aktifkan provider Email di Authentication.
+3. Periksa URL dan publishable key di [`supabase-config.js`](supabase-config.js).
+4. Baca [panduan Supabase](supabase/README.md) untuk detail autentikasi dan penyimpanan ilustrasi.
+
+Kunci publishable digunakan di browser. Jangan pernah menambahkan `service_role` atau secret key ke repositori.
+
