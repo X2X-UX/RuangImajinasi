@@ -5,7 +5,7 @@ Ruang komunitas untuk berbagi cerita, pemikiran, dan ilustrasi, lalu saling mena
 ## Fitur
 
 - Daftar dan masuk dengan Supabase Auth.
-- Buat post, komentar, suka post, dan suka komentar.
+- Buat post, komentar dan balasan komentar, suka post, dan suka komentar.
 - Urutkan post populer dari total suka post, komentar, dan suka komentar.
 - Gambar ilustrasi opsional di kanvas sentuh atau mouse; hasil disimpan di Supabase Storage.
 - Cari post dan filter berdasarkan kategori.

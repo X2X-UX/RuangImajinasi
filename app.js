@@ -13,6 +13,7 @@
   let searchQuery = '';
   let toastTimer;
   const openCommentIds = new Set();
+  const openReplyCommentIds = new Set();
   const drawingCanvas = document.getElementById('drawCanvas');
   const drawingContext = drawingCanvas.getContext('2d');
   let drawingStrokes = [];
@@ -195,6 +196,29 @@
     return post.likedBy.length + post.comments.length + post.comments.reduce((total, comment) => total + comment.likedBy.length, 0);
   }
 
+  function renderComment(comment, postId, user, depth = 0) {
+    const liked = user && comment.likedBy.includes(user.id);
+    const replies = comment.replies || [];
+    const replyButton = depth === 0
+      ? '<button type="button" class="comment-reply-button" data-action="reply" data-comment-id="' + esc(comment.id) + '" aria-label="Balas komentar dari ' + esc(comment.author) + '">Balas</button>'
+      : '';
+    const replyForm = user && openReplyCommentIds.has(comment.id)
+      ? '<form class="comment-form reply-form" data-post-id="' + esc(postId) + '" data-parent-comment-id="' + esc(comment.id) + '">' +
+        avatarHTML(user, 'tiny') +
+        '<input class="comment-input" name="comment" id="reply-input-' + esc(comment.id) + '" placeholder="Balas komentar..." maxlength="500" required aria-label="Balas komentar kepada ' + esc(comment.author) + '" />' +
+        '<button type="button" class="reply-cancel" data-action="cancel-reply" data-comment-id="' + esc(comment.id) + '">Batal</button>' +
+        '<button class="comment-submit" aria-label="Kirim balasan"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>'
+      : '';
+    return '<div class="comment ' + (depth ? 'comment-reply' : '') + '" data-comment-id="' + esc(comment.id) + '">' +
+      avatarHTML(person(comment.author, comment.userId), 'tiny') +
+      '<div class="comment-body"><div class="comment-top"><strong>' + esc(comment.author) + '</strong><time>' + timeAgo(comment.createdAt) + '</time></div>' +
+      '<p>' + esc(comment.body) + '</p>' +
+      '<div class="comment-controls"><button type="button" class="comment-like ' + (liked ? 'liked' : '') + '" data-action="comment-like" data-comment-id="' + esc(comment.id) + '" aria-pressed="' + Boolean(liked) + '">♡ ' + comment.likedBy.length + ' suka</button>' + replyButton + '</div>' +
+      replyForm +
+      (replies.length ? '<div class="comment-replies">' + replies.map(reply => renderComment(reply, postId, user, depth + 1)).join('') + '</div>' : '') +
+      '</div></div>';
+  }
+
   function renderPost(post) {
     const user = currentUser();
     const liked = user && post.likedBy.includes(user.id);
@@ -211,7 +235,7 @@
         <button class="post-action" data-action="share"><svg viewBox="0 0 24 24" fill="none"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Bagikan</button>
       </div>
       <div class="comments-panel ${openCommentIds.has(post.id) ? 'open' : ''}" id="comments-${esc(post.id)}">
-        <div class="comment-list">${comments.map(comment => { const commentLiked = user && comment.likedBy.includes(user.id); return `<div class="comment">${avatarHTML(person(comment.author, comment.userId), 'tiny')}<div class="comment-body"><div class="comment-top"><strong>${esc(comment.author)}</strong><time>${timeAgo(comment.createdAt)}</time></div><p>${esc(comment.body)}</p><button type="button" class="comment-like ${commentLiked ? 'liked' : ''}" data-action="comment-like" data-comment-id="${esc(comment.id)}" aria-pressed="${Boolean(commentLiked)}">♡ ${comment.likedBy.length} suka</button></div></div>`; }).join('') || '<div style="font-size:11px;color:#9a9f97">Belum ada komentar. Mulai percakapannya, yuk.</div>'}</div>
+        <div class="comment-list">${comments.filter(comment => !comment.parentCommentId).map(comment => renderComment(comment, post.id, user)).join('') || '<div style="font-size:11px;color:#9a9f97">Belum ada komentar. Mulai percakapannya, yuk.</div>'}</div>
         ${user ? `<form class="comment-form" data-post-id="${esc(post.id)}">${avatarHTML(user, 'tiny')}<input class="comment-input" name="comment" placeholder="Tulis komentar yang baik..." maxlength="500" required aria-label="Tulis komentar"/><button class="comment-submit" aria-label="Kirim komentar"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>` : '<p class="comment-gate"><button data-login-comment>Masuk</button> untuk menulis komentar.</p>'}
       </div>
     </article>`;
@@ -257,7 +281,7 @@
     const userIds = [...new Set(postRows.map(post => post.user_id))];
     const [profileResult, commentResult, likeResult] = await Promise.all([
       supabase.from('profiles').select('id,display_name').in('id', userIds),
-      supabase.from('comments').select('id,post_id,user_id,body,created_at').in('post_id', postIds).order('created_at', { ascending: true }),
+      supabase.from('comments').select('id,post_id,parent_comment_id,user_id,body,created_at').in('post_id', postIds).order('created_at', { ascending: true }),
       supabase.from('post_likes').select('post_id,user_id').in('post_id', postIds)
     ]);
     const failed = [profileResult, commentResult, likeResult].find(result => result.error);
@@ -300,12 +324,24 @@
     }
     const profiles = new Map([...(profileResult.data || []), ...commentProfiles].map(profile => [profile.id, profile.display_name]));
     const commentsByPost = new Map();
+    const commentsById = new Map();
     for (const comment of commentRows) {
+      const item = {
+        id: comment.id, postId: comment.post_id, parentCommentId: comment.parent_comment_id,
+        userId: comment.user_id, author: profiles.get(comment.user_id) || 'Anggota',
+        body: comment.body, createdAt: comment.created_at, likedBy: likesByComment.get(comment.id) || [], replies: []
+      };
+      commentsById.set(item.id, item);
       if (!commentsByPost.has(comment.post_id)) commentsByPost.set(comment.post_id, []);
-      commentsByPost.get(comment.post_id).push({
-        id: comment.id, userId: comment.user_id, author: profiles.get(comment.user_id) || 'Anggota',
-        body: comment.body, createdAt: comment.created_at, likedBy: likesByComment.get(comment.id) || []
-      });
+      commentsByPost.get(comment.post_id).push(item);
+    }
+    for (const comments of commentsByPost.values()) {
+      for (const comment of comments) {
+        if (!comment.parentCommentId) continue;
+        const parent = commentsById.get(comment.parentCommentId);
+        if (parent && parent.postId === comment.postId) parent.replies.push(comment);
+        else comment.parentCommentId = null;
+      }
     }
     const likesByPost = new Map();
     for (const like of likeResult.data || []) {
@@ -362,6 +398,24 @@
           else await refreshPosts();
         };
       });
+      card.querySelectorAll('[data-action="reply"]').forEach(button => {
+        button.onclick = () => {
+          if (!requireLogin('membalas komentar')) return;
+          const commentId = button.dataset.commentId;
+          const wasOpen = openReplyCommentIds.has(commentId);
+          openCommentIds.add(postId);
+          openReplyCommentIds.clear();
+          if (!wasOpen) openReplyCommentIds.add(commentId);
+          render();
+          document.getElementById('reply-input-' + commentId)?.focus();
+        };
+      });
+      card.querySelectorAll('[data-action="cancel-reply"]').forEach(button => {
+        button.onclick = () => {
+          openReplyCommentIds.delete(button.dataset.commentId);
+          render();
+        };
+      });
       card.querySelector('[data-action="comments"]').onclick = () => {
         const panel = byId(`comments-${CSS.escape(postId)}`);
         panel.classList.toggle('open');
@@ -373,17 +427,22 @@
         try { await navigator.clipboard.writeText(url); toast('Tautan post disalin.'); }
         catch { toast('Salin tautan dari bilah alamat untuk membagikan post ini.'); }
       };
-      const form = card.querySelector('.comment-form');
-      if (form) form.onsubmit = async event => {
-        event.preventDefault();
-        if (!requireLogin('berkomentar')) return;
-        const body = form.elements.comment.value.trim();
-        if (!body) return;
-        const { error } = await supabase.from('comments').insert({ post_id: postId, user_id: currentUser().id, body });
-        if (error) { toast(friendlyError(error)); return; }
-        openCommentIds.add(postId);
-        await refreshPosts();
-      };
+      card.querySelectorAll('.comment-form').forEach(form => {
+        form.onsubmit = async event => {
+          event.preventDefault();
+          if (!requireLogin('berkomentar')) return;
+          const body = form.elements.comment.value.trim();
+          if (!body) return;
+          const parentCommentId = form.dataset.parentCommentId;
+          const commentData = { post_id: postId, user_id: currentUser().id, body };
+          if (parentCommentId) commentData.parent_comment_id = parentCommentId;
+          const { error } = await supabase.from('comments').insert(commentData);
+          if (error) { toast(friendlyError(error)); return; }
+          if (parentCommentId) openReplyCommentIds.delete(parentCommentId);
+          openCommentIds.add(postId);
+          await refreshPosts();
+        };
+      });
       const gate = card.querySelector('[data-login-comment]');
       if (gate) gate.onclick = () => showAuth('login');
     });

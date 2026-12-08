@@ -1,6 +1,6 @@
 # Supabase setup
 
-1. Open the project's **SQL Editor** and run [`schema.sql`](schema.sql). It creates the profile, post, comment, post-like, and comment-like tables, their Row Level Security policies, and the `post-illustrations` Storage bucket. The script also adds the illustration field to an existing `posts` table, so run this updated version if you already set up the database.
+1. Open the project's **SQL Editor** and run [`schema.sql`](schema.sql). It creates the profile, post, comment, post-like, and comment-like tables, their Row Level Security policies, and the `post-illustrations` Storage bucket. Comments support replies. The script adds new fields to existing tables, so rerun this updated version if you already set up the database.
 2. In **Authentication → Providers**, enable Email. Choose whether new accounts must verify their email before signing in.
 3. In **Project Settings → API Keys**, use the project's publishable key (or legacy `anon` key) in `supabase-config.js`. The project URL and publishable key are already set there.
 4. Serve this folder through a local web server or static hosting, then open the site's URL. Do not open `index.html` as a `file://` URL.

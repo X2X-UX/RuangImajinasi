@@ -27,6 +27,9 @@ create table if not exists public.comments (
   created_at timestamptz not null default now()
 );
 
+alter table public.comments
+  add column if not exists parent_comment_id uuid references public.comments (id) on delete cascade;
+
 create table if not exists public.comment_likes (
   comment_id uuid not null references public.comments (id) on delete cascade,
   user_id uuid not null references public.profiles (id) on delete cascade,
@@ -44,6 +47,7 @@ create table if not exists public.post_likes (
 create index if not exists posts_created_at_idx on public.posts (created_at desc);
 create index if not exists posts_user_id_idx on public.posts (user_id);
 create index if not exists comments_post_id_created_at_idx on public.comments (post_id, created_at);
+create index if not exists comments_parent_comment_id_idx on public.comments (parent_comment_id);
 create index if not exists comment_likes_comment_id_idx on public.comment_likes (comment_id);
 create index if not exists post_likes_post_id_idx on public.post_likes (post_id);
 
@@ -93,7 +97,18 @@ create policy "Comments are publicly readable" on public.comments
 
 drop policy if exists "Signed-in users create their own comments" on public.comments;
 create policy "Signed-in users create their own comments" on public.comments
-  for insert to authenticated with check ((select auth.uid()) = user_id);
+  for insert to authenticated with check (
+    (select auth.uid()) = user_id
+    and (
+      parent_comment_id is null
+      or exists (
+        select 1
+        from public.comments parent
+        where parent.id = comments.parent_comment_id
+          and parent.post_id = comments.post_id
+      )
+    )
+  );
 
 drop policy if exists "Authors delete their own comments" on public.comments;
 create policy "Authors delete their own comments" on public.comments
