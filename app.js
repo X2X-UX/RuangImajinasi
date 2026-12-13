@@ -164,8 +164,7 @@
       deferredInstallPrompt = null;
       try {
         await promptEvent.prompt();
-        const choice = await promptEvent.userChoice;
-        if (choice?.outcome === 'accepted') toast('Ruang Imajinasi sedang dipasang di perangkatmu.');
+        await promptEvent.userChoice;
       } catch {
         toast('Prompt pemasangan tidak tersedia. Lihat petunjuk pemasangan.');
         showModal('installBackdrop');
