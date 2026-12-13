@@ -30,6 +30,10 @@
   <style>
     .post-owner-actions{display:flex;align-items:center;gap:5px;flex:none}.post-owner-actions button{border:1px solid #e5e9e1;border-radius:8px;background:#fafbf8;color:#55705a;font-size:10px;font-weight:700;padding:5px 8px;white-space:nowrap}.post-owner-actions button:hover{background:#edf2eb}.post-owner-actions button.danger{border-color:#f0e2df;background:#fffaf8;color:#b85e52}.post-owner-actions button.danger:hover{background:#fcf0ed}
   </style>
+  <style>
+    .notification-wrap{position:relative}.notification-badge{position:absolute;right:-5px;top:-5px;min-width:18px;height:18px;padding:0 4px;border:2px solid #fff;border-radius:10px;background:#d97863;color:#fff;font-size:9px;font-weight:800;line-height:14px;text-align:center}.notification-badge[hidden]{display:none}.notification-panel{position:absolute;right:0;top:calc(100% + 10px);z-index:25;width:min(360px,calc(100vw - 24px));max-height:min(70vh,480px);overflow:auto;background:#fff;border:1px solid var(--line);border-radius:15px;box-shadow:0 16px 44px rgba(24,35,27,.16)}.notification-panel[hidden]{display:none!important}.notification-panel-head{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;background:#fff;border-bottom:1px solid #f0f0eb}.notification-panel-head strong{font:700 13px Manrope,sans-serif}.notification-read-all{border:0;background:transparent;color:var(--green);font-size:10px;font-weight:700;padding:4px}.notification-item{width:100%;display:flex;align-items:flex-start;gap:10px;text-align:left;border:0;border-bottom:1px solid #f3f3ef;background:#fff;padding:12px 15px}.notification-item:hover{background:#fafbf8}.notification-item.unread{background:#f5f8f3}.notification-item-copy{flex:1;min-width:0}.notification-item-copy strong{display:block;color:#424a42;font-size:11px;font-weight:600;line-height:1.5}.notification-item-copy time{display:block;margin-top:4px;color:#9a9f97;font-size:10px}.notification-unread-mark{width:7px;height:7px;flex:none;margin-top:5px;border-radius:50%;background:var(--green)}.notification-item:not(.unread) .notification-unread-mark{visibility:hidden}.notification-empty{margin:0;padding:19px 16px;color:#858b83;font-size:11px;line-height:1.6}.notification-error{color:#a65345}.notification-highlight{outline:2px solid #91ad91;box-shadow:0 0 0 5px #eaf1e8!important;transition:outline .2s,box-shadow .2s}
+    @media(max-width:720px){.top-actions .notification-wrap .icon-button{display:grid;width:38px;height:38px}.notification-panel{right:-48px}}
+  </style>
 </head>
 <body>
 <div class="app">
@@ -80,5 +84,4 @@
 <script src="app.js"></script>
 </body>
 </html>
-
 
