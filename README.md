@@ -10,6 +10,7 @@ Ruang komunitas untuk berbagi cerita, pemikiran, dan ilustrasi, lalu saling mena
 - Urutkan post populer dari total suka post, komentar, dan suka komentar.
 - Gambar ilustrasi opsional di kanvas sentuh atau mouse; hasil disimpan di Supabase Storage.
 - Cari post dan filter berdasarkan kategori.
+- Pasang Ruang Imajinasi di perangkat dari browser yang mendukung; shell halaman bisa dibuka kembali saat offline, sedangkan data Supabase memerlukan koneksi internet.
 
 ## Menjalankan lokal
 

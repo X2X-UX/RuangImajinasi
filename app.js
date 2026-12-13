@@ -16,6 +16,7 @@
   let notificationOpen = false;
   let notificationError = '';
   let notificationChannel = null;
+  let deferredInstallPrompt = null;
   let toastTimer;
   const openCommentIds = new Set();
   const openReplyCommentIds = new Set();
@@ -133,13 +134,54 @@
   function showModal(id) {
     byId(id).classList.add('show');
     document.body.style.overflow = 'hidden';
-    setTimeout(() => byId(id === 'authBackdrop' ? 'authEmail' : 'postTitle')?.focus(), 70);
+    const focusTarget = id === 'authBackdrop' ? 'authEmail' : id === 'postBackdrop' ? 'postTitle' : null;
+    if (focusTarget) setTimeout(() => byId(focusTarget)?.focus(), 70);
   }
 
   function hideModal(id) {
     byId(id).classList.remove('show');
     if (!document.querySelector('.modal-backdrop.show')) document.body.style.overflow = '';
   }
+
+  function appIsInstalled() {
+    return window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+  }
+
+  function installButtonHTML() {
+    if (appIsInstalled()) return '';
+    return '<button type="button" class="button button-light install-button" id="installButton" aria-label="Pasang Ruang Imajinasi"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Pasang</span></button>';
+  }
+
+  function bindInstallButton() {
+    const button = byId('installButton');
+    if (!button) return;
+    button.onclick = async () => {
+      if (!deferredInstallPrompt) {
+        showModal('installBackdrop');
+        return;
+      }
+      const promptEvent = deferredInstallPrompt;
+      deferredInstallPrompt = null;
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice?.outcome === 'accepted') toast('Ruang Imajinasi sedang dipasang di perangkatmu.');
+      } catch {
+        toast('Prompt pemasangan tidak tersedia. Lihat petunjuk pemasangan.');
+        showModal('installBackdrop');
+      }
+    };
+  }
+
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    toast('Ruang Imajinasi berhasil dipasang.');
+    renderHeader();
+  });
 
   function showAuth(mode = 'login') {
     setAuthMode(mode);
@@ -181,14 +223,16 @@
     const user = currentUser();
     const actions = byId('topActions');
     if (!user) {
-      actions.innerHTML = '<button class="button button-quiet" id="loginButton">Masuk</button><button class="button button-primary" id="registerButton">Buat akun</button>';
+      actions.innerHTML = '<button class="button button-quiet" id="loginButton">Masuk</button><button class="button button-primary" id="registerButton">Buat akun</button>' + installButtonHTML();
       byId('loginButton').onclick = () => showAuth('login');
       byId('registerButton').onclick = () => showAuth('register');
+      bindInstallButton();
       byId('composeAvatar').innerHTML = avatarHTML(person('Kamu', 'guest'));
       return;
     }
-    actions.innerHTML = `<div class="notification-wrap"><button class="icon-button" id="notificationButton" aria-label="Notifikasi" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-badge" id="notificationBadge" hidden></span></button><div class="notification-panel" id="notificationPanel" role="dialog" aria-label="Notifikasi" hidden></div></div><button class="account-button" id="accountButton">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
+    actions.innerHTML = `<div class="notification-wrap"><button class="icon-button" id="notificationButton" aria-label="Notifikasi" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-badge" id="notificationBadge" hidden></span></button><div class="notification-panel" id="notificationPanel" role="dialog" aria-label="Notifikasi" hidden></div></div>${installButtonHTML()}<button class="account-button" id="accountButton">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
     bindNotificationUI();
+    bindInstallButton();
     byId('accountButton').onclick = async () => {
       const { error } = await supabase.auth.signOut();
       if (error) toast(friendlyError(error));
@@ -889,6 +933,13 @@
         refreshPosts();
         refreshNotifications();
       }, 0);
+    });
+  }
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register(new URL('./sw.js', document.baseURI))
+        .catch(error => console.info('Ruang Imajinasi service worker is unavailable:', error));
     });
   }
 
