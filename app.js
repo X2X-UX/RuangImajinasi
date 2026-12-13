@@ -378,7 +378,7 @@
       ${post.tags.length ? `<div class="post-tags">${post.tags.map(tag => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
       <div class="post-actions">
         <button class="post-action ${liked ? 'liked' : ''}" data-action="like" aria-label="Sukai post"><svg viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}"><path d="M20.8 8.8c0 4.2-8.8 10-8.8 10s-8.8-5.8-8.8-10A4.8 4.8 0 0 1 12 6.1a4.8 4.8 0 0 1 8.8 2.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${post.likedBy.length} suka</button>
-        <button class="post-action comments" data-action="comments"><svg viewBox="0 0 24 24" fill="none"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-1 2v-5.5a7.5 7.5 0 1 1 16-4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${comments.length} komentar</button>
+        <button type="button" class="post-action comments" data-action="comments" aria-controls="comments-${esc(post.id)}" aria-expanded="${openCommentIds.has(post.id)}"><svg viewBox="0 0 24 24" fill="none"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-1 2v-5.5a7.5 7.5 0 1 1 16-4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${comments.length} komentar</button>
         <button class="post-action" data-action="share"><svg viewBox="0 0 24 24" fill="none"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Bagikan</button>
       </div>
       <div class="comments-panel ${openCommentIds.has(post.id) ? 'open' : ''}" id="comments-${esc(post.id)}">
@@ -596,12 +596,6 @@
           render();
         };
       });
-      card.querySelector('[data-action="comments"]').onclick = () => {
-        const panel = byId(`comments-${CSS.escape(postId)}`);
-        panel.classList.toggle('open');
-        if (panel.classList.contains('open')) openCommentIds.add(postId);
-        else openCommentIds.delete(postId);
-      };
       card.querySelector('[data-action="share"]').onclick = async () => {
         const url = `${location.href.split('#')[0]}#post-${encodeURIComponent(postId)}`;
         try { await navigator.clipboard.writeText(url); toast('Tautan post disalin.'); }
@@ -642,6 +636,21 @@
         submitButton.removeAttribute('aria-busy');
       }
     }
+  });
+
+  byId('feed').addEventListener('click', event => {
+    const toggle = event.target.closest('[data-action="comments"]');
+    if (!toggle) return;
+    event.preventDefault();
+    const card = toggle.closest('.post-card');
+    const panel = card?.querySelector('.comments-panel');
+    if (!panel) return;
+    const willOpen = !panel.classList.contains('open');
+    panel.classList.toggle('open', willOpen);
+    toggle.setAttribute('aria-expanded', String(willOpen));
+    const postId = card.dataset.postId;
+    if (willOpen) openCommentIds.add(postId);
+    else openCommentIds.delete(postId);
   });
 
   function setFilter(filter) {
