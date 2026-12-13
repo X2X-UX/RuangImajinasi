@@ -45,7 +45,11 @@ self.addEventListener('fetch', event => {
           }
           return response;
         })
-        .catch(async () => (await caches.match(request)) || (await caches.match(BASE_URL)) || (await caches.match(new URL('index.html', BASE_URL)))
+        .catch(async () => {
+          return await caches.match(request)
+            || await caches.match(BASE_URL)
+            || await caches.match(new URL('index.html', BASE_URL));
+        })
     );
     return;
   }
