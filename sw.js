@@ -6,6 +6,7 @@ const APP_SHELL = [
   new URL('manifest.webmanifest?v=2', BASE_URL).href,
   new URL('app.js?v=comments-panel-click-20261213', BASE_URL).href,
   new URL('supabase-config.js', BASE_URL).href,
+  new URL('favicon.ico?v=2', BASE_URL).href,
   new URL('favicon.svg?v=2', BASE_URL).href,
   new URL('icon-192.png?v=2', BASE_URL).href,
   new URL('icon-512.png?v=2', BASE_URL).href,
