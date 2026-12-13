@@ -12,6 +12,10 @@
   let authMode = 'login';
   let searchQuery = '';
   let editingPostId = null;
+  let notifications = [];
+  let notificationOpen = false;
+  let notificationError = '';
+  let notificationChannel = null;
   let toastTimer;
   const openCommentIds = new Set();
   const openReplyCommentIds = new Set();
@@ -166,6 +170,7 @@
     const message = String(error?.message || 'Terjadi kesalahan. Coba lagi.');
     if (/Invalid login credentials/i.test(message)) return 'Email atau kata sandi belum cocok.';
     if (/Email not confirmed/i.test(message)) return 'Verifikasi emailmu terlebih dahulu, lalu masuk kembali.';
+    if (/notifications.*(does not exist|not found|schema cache)|schema cache.*notifications|could not find the table.*notifications/i.test(message)) return 'Skema notifikasi belum aktif. Jalankan versi terbaru supabase/schema.sql di SQL Editor proyek.';
     if (/relation .* does not exist|column .* does not exist|schema cache/i.test(message)) return 'Skema database belum terbaru. Jalankan versi terbaru supabase/schema.sql di SQL Editor proyek Supabase.';
     if (/bucket not found|storage.*policy|object.*permission/i.test(message)) return 'Penyimpanan ilustrasi belum siap. Jalankan versi terbaru supabase/schema.sql di SQL Editor.';
     if (/row-level security|permission denied/i.test(message)) return 'Akses ditolak oleh kebijakan database. Pastikan supabase/schema.sql sudah dijalankan.';
@@ -182,7 +187,8 @@
       byId('composeAvatar').innerHTML = avatarHTML(person('Kamu', 'guest'));
       return;
     }
-    actions.innerHTML = `<button class="icon-button" aria-label="Notifikasi"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-dot"></span></button><button class="account-button" id="accountButton">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
+    actions.innerHTML = `<div class="notification-wrap"><button class="icon-button" id="notificationButton" aria-label="Notifikasi" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-badge" id="notificationBadge" hidden></span></button><div class="notification-panel" id="notificationPanel" role="dialog" aria-label="Notifikasi" hidden></div></div><button class="account-button" id="accountButton">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
+    bindNotificationUI();
     byId('accountButton').onclick = async () => {
       const { error } = await supabase.auth.signOut();
       if (error) toast(friendlyError(error));
@@ -200,6 +206,133 @@
     const days = Math.floor(hours / 24);
     if (days < 7) return `${days} hari lalu`;
     return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(time);
+  }
+
+  function notificationText(notification) {
+    const actor = esc(notification.actorName || 'Anggota');
+    const messages = {
+      post_like: `${actor} menyukai post-mu.`,
+      post_comment: `${actor} mengomentari post-mu.`,
+      comment_reply: `${actor} membalas komentarmu.`,
+      comment_like: `${actor} menyukai komentarmu.`
+    };
+    return messages[notification.type] || `${actor} berinteraksi dengan ceritamu.`;
+  }
+
+  function renderNotificationPanel() {
+    const panel = byId('notificationPanel');
+    if (!panel) return;
+    const unreadCount = notifications.filter(item => !item.readAt).length;
+    const rows = notifications.map(item => `<button type="button" class="notification-item ${item.readAt ? '' : 'unread'}" data-notification-id="${esc(item.id)}"><span class="notification-item-copy"><strong>${notificationText(item)}</strong><time>${timeAgo(item.createdAt)}</time></span><span class="notification-unread-mark" aria-hidden="true"></span></button>`).join('');
+    panel.innerHTML = `<div class="notification-panel-head"><strong>Notifikasi</strong>${unreadCount ? '<button type="button" class="notification-read-all" data-notifications-read-all>Tandai semua dibaca</button>' : ''}</div>${notificationError ? `<p class="notification-empty notification-error">${esc(notificationError)}</p>` : rows || '<p class="notification-empty">Belum ada notifikasi. Komentar dan suka pada post-mu akan muncul di sini.</p>'}`;
+    panel.hidden = !notificationOpen;
+    const button = byId('notificationButton');
+    if (button) button.setAttribute('aria-expanded', String(notificationOpen));
+    const badge = byId('notificationBadge');
+    if (badge) {
+      badge.hidden = unreadCount === 0;
+      badge.textContent = unreadCount > 9 ? '9+' : String(unreadCount);
+      badge.setAttribute('aria-label', `${unreadCount} notifikasi belum dibaca`);
+    }
+  }
+
+  function bindNotificationUI() {
+    const button = byId('notificationButton');
+    const panel = byId('notificationPanel');
+    if (!button || !panel) return;
+    button.onclick = async () => {
+      notificationOpen = !notificationOpen;
+      renderNotificationPanel();
+      if (notificationOpen) await refreshNotifications();
+    };
+    panel.onclick = async event => {
+      const readAll = event.target.closest('[data-notifications-read-all]');
+      if (readAll) {
+        const user = currentUser();
+        if (!user) return;
+        const { error } = await supabase.from('notifications').update({ read_at: new Date().toISOString() })
+          .eq('user_id', user.id).is('read_at', null);
+        if (error) { toast(friendlyError(error)); return; }
+        await refreshNotifications();
+        return;
+      }
+      const itemButton = event.target.closest('[data-notification-id]');
+      if (!itemButton) return;
+      const item = notifications.find(notification => notification.id === itemButton.dataset.notificationId);
+      if (!item) return;
+      const user = currentUser();
+      if (user && !item.readAt) {
+        const readAt = new Date().toISOString();
+        const { error } = await supabase.from('notifications').update({ read_at: readAt })
+          .eq('id', item.id).eq('user_id', user.id).is('read_at', null);
+        if (error) toast(friendlyError(error));
+        else item.readAt = readAt;
+      }
+      notificationOpen = false;
+      const opensComments = ['post_comment', 'comment_reply', 'comment_like'].includes(item.type);
+      if (opensComments) openCommentIds.add(item.postId);
+      if (activeFilter !== 'all') {
+        activeFilter = 'all';
+        document.querySelectorAll('[data-filter]').forEach(el => el.classList.toggle('active', el.dataset.filter === 'all'));
+      }
+      await refreshPosts();
+      renderNotificationPanel();
+      const postCard = document.querySelector(`[data-post-id="${CSS.escape(item.postId)}"]`);
+      if (postCard) {
+        postCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        postCard.classList.add('notification-highlight');
+        setTimeout(() => postCard.classList.remove('notification-highlight'), 1800);
+      } else toast('Post dari notifikasi ini sudah tidak tersedia.');
+    };
+    renderNotificationPanel();
+  }
+
+  async function refreshNotifications() {
+    const user = currentUser();
+    if (!supabase || !user) {
+      notifications = [];
+      notificationError = '';
+      renderNotificationPanel();
+      return;
+    }
+    const userId = user.id;
+    const { data, error } = await supabase.from('notifications')
+      .select('id,type,post_id,comment_id,actor_id,created_at,read_at')
+      .eq('user_id', userId).order('created_at', { ascending: false }).limit(30);
+    if (error) {
+      notificationError = friendlyError(error);
+      renderNotificationPanel();
+      return;
+    }
+    const actorIds = [...new Set((data || []).map(item => item.actor_id))];
+    let profiles = [];
+    if (actorIds.length) {
+      const profileResult = await supabase.from('profiles').select('id,display_name').in('id', actorIds);
+      if (!profileResult.error) profiles = profileResult.data || [];
+    }
+    if (currentUser()?.id !== userId) return;
+    const names = new Map(profiles.map(profile => [profile.id, profile.display_name]));
+    notifications = (data || []).map(item => ({
+      id: item.id, type: item.type, postId: item.post_id, commentId: item.comment_id,
+      actorId: item.actor_id, actorName: names.get(item.actor_id) || 'Anggota',
+      createdAt: item.created_at, readAt: item.read_at
+    }));
+    notificationError = '';
+    renderNotificationPanel();
+  }
+
+  function subscribeToNotifications() {
+    if (notificationChannel) {
+      supabase.removeChannel(notificationChannel);
+      notificationChannel = null;
+    }
+    const user = currentUser();
+    if (!supabase || !user) return;
+    notificationChannel = supabase.channel(`notifications:${user.id}`)
+      .on('postgres_changes', {
+        event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${user.id}`
+      }, () => refreshNotifications())
+      .subscribe();
   }
 
   function categoryClass(category) {
@@ -510,6 +643,12 @@
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') document.querySelectorAll('.modal-backdrop.show').forEach(el => hideModal(el.id));
   });
+  document.addEventListener('click', event => {
+    if (event.target.closest('.notification-wrap')) return;
+    if (!notificationOpen) return;
+    notificationOpen = false;
+    renderNotificationPanel();
+  });
   document.querySelectorAll('[data-auth-mode]').forEach(button => button.onclick = () => setAuthMode(button.dataset.authMode));
 
   byId('authForm').onsubmit = async event => {
@@ -711,14 +850,23 @@
     authUser = data?.session?.user || null;
     render();
     await refreshPosts();
+    await refreshNotifications();
+    subscribeToNotifications();
+    window.addEventListener('focus', refreshNotifications);
     supabase.auth.onAuthStateChange((_event, session) => {
       authUser = session?.user || null;
+      notifications = [];
+      notificationError = '';
+      notificationOpen = false;
       render();
-      setTimeout(() => refreshPosts(), 0);
+      subscribeToNotifications();
+      setTimeout(() => {
+        refreshPosts();
+        refreshNotifications();
+      }, 0);
     });
   }
 
   init();
 })();
-
 
