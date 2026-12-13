@@ -354,7 +354,7 @@
         avatarHTML(user, 'tiny') +
         '<input class="comment-input" name="comment" id="reply-input-' + esc(comment.id) + '" placeholder="Balas komentar..." maxlength="500" required aria-label="Balas komentar kepada ' + esc(comment.author) + '" />' +
         '<button type="button" class="reply-cancel" data-action="cancel-reply" data-comment-id="' + esc(comment.id) + '">Batal</button>' +
-        '<button class="comment-submit" aria-label="Kirim balasan"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>'
+        '<button type="submit" class="comment-submit" aria-label="Kirim balasan"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>'
       : '';
     return '<div class="comment ' + (depth ? 'comment-reply' : '') + '" data-comment-id="' + esc(comment.id) + '">' +
       avatarHTML(person(comment.author, comment.userId), 'tiny') +
@@ -383,7 +383,7 @@
       </div>
       <div class="comments-panel ${openCommentIds.has(post.id) ? 'open' : ''}" id="comments-${esc(post.id)}">
         <div class="comment-list">${comments.filter(comment => !comment.parentCommentId).map(comment => renderComment(comment, post.id, user)).join('') || '<div style="font-size:11px;color:#9a9f97">Belum ada komentar. Mulai percakapannya, yuk.</div>'}</div>
-        ${user ? `<form class="comment-form" data-post-id="${esc(post.id)}">${avatarHTML(user, 'tiny')}<input class="comment-input" name="comment" placeholder="Tulis komentar yang baik..." maxlength="500" required aria-label="Tulis komentar"/><button class="comment-submit" aria-label="Kirim komentar"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>` : '<p class="comment-gate"><button data-login-comment>Masuk</button> untuk menulis komentar.</p>'}
+        ${user ? `<form class="comment-form" data-post-id="${esc(post.id)}">${avatarHTML(user, 'tiny')}<input class="comment-input" name="comment" placeholder="Tulis komentar yang baik..." maxlength="500" required aria-label="Tulis komentar"/><button type="submit" class="comment-submit" aria-label="Kirim komentar"><svg viewBox="0 0 24 24" fill="none"><path d="m21 3-7.4 18-3.4-7.2L3 10.4 21 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.2 13.8 15 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>` : '<p class="comment-gate"><button data-login-comment>Masuk</button> untuk menulis komentar.</p>'}
       </div>
     </article>`;
   }
@@ -607,26 +607,42 @@
         try { await navigator.clipboard.writeText(url); toast('Tautan post disalin.'); }
         catch { toast('Salin tautan dari bilah alamat untuk membagikan post ini.'); }
       };
-      card.querySelectorAll('.comment-form').forEach(form => {
-        form.onsubmit = async event => {
-          event.preventDefault();
-          if (!requireLogin('berkomentar')) return;
-          const body = form.elements.comment.value.trim();
-          if (!body) return;
-          const parentCommentId = form.dataset.parentCommentId;
-          const commentData = { post_id: postId, user_id: currentUser().id, body };
-          if (parentCommentId) commentData.parent_comment_id = parentCommentId;
-          const { error } = await supabase.from('comments').insert(commentData);
-          if (error) { toast(friendlyError(error)); return; }
-          if (parentCommentId) openReplyCommentIds.delete(parentCommentId);
-          openCommentIds.add(postId);
-          await refreshPosts();
-        };
-      });
       const gate = card.querySelector('[data-login-comment]');
       if (gate) gate.onclick = () => showAuth('login');
     });
   }
+
+  byId('feed').addEventListener('submit', async event => {
+    const form = event.target.closest('.comment-form');
+    if (!form) return;
+    event.preventDefault();
+    if (!requireLogin('berkomentar')) return;
+    const body = form.elements.comment.value.trim();
+    if (!body) { form.elements.comment.focus(); return; }
+    const postId = form.dataset.postId;
+    const parentCommentId = form.dataset.parentCommentId;
+    const submitButton = form.querySelector('[type="submit"]');
+    const commentData = { post_id: postId, user_id: currentUser().id, body };
+    if (parentCommentId) commentData.parent_comment_id = parentCommentId;
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.setAttribute('aria-busy', 'true');
+    }
+    try {
+      const { error } = await supabase.from('comments').insert(commentData);
+      if (error) throw error;
+      if (parentCommentId) openReplyCommentIds.delete(parentCommentId);
+      openCommentIds.add(postId);
+      await refreshPosts();
+    } catch (error) {
+      toast(`Komentar gagal dikirim: ${friendlyError(error)}`);
+    } finally {
+      if (submitButton?.isConnected) {
+        submitButton.disabled = false;
+        submitButton.removeAttribute('aria-busy');
+      }
+    }
+  });
 
   function setFilter(filter) {
     activeFilter = filter;
