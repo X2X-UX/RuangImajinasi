@@ -1,15 +1,15 @@
-const CACHE_NAME = 'ruang-imajinasi-shell-v1';
+const CACHE_NAME = 'ruang-imajinasi-shell-v2';
 const BASE_URL = new URL('./', self.location.href);
 const APP_SHELL = [
   BASE_URL.href,
   new URL('index.html', BASE_URL).href,
-  new URL('manifest.webmanifest', BASE_URL).href,
+  new URL('manifest.webmanifest?v=2', BASE_URL).href,
   new URL('app.js?v=comments-panel-click-20261213', BASE_URL).href,
   new URL('supabase-config.js', BASE_URL).href,
-  new URL('favicon.svg', BASE_URL).href,
-  new URL('icon-192.png', BASE_URL).href,
-  new URL('icon-512.png', BASE_URL).href,
-  new URL('apple-touch-icon.png', BASE_URL).href
+  new URL('favicon.svg?v=2', BASE_URL).href,
+  new URL('icon-192.png?v=2', BASE_URL).href,
+  new URL('icon-512.png?v=2', BASE_URL).href,
+  new URL('apple-touch-icon.png?v=2', BASE_URL).href
 ];
 
 self.addEventListener('install', event => {
