@@ -822,10 +822,7 @@
       const { data, error } = await supabase.auth.updateUser({ email });
       if (error) throw error;
       authUser = data?.user || authUser;
-      const pendingEmail = data?.user?.new_email;
-      setAccountMessage('accountEmailMessage', pendingEmail
-        ? `Buka email ${email} untuk mengonfirmasi perubahan alamat.`
-        : 'Alamat email berhasil diperbarui.');
+      setAccountMessage('accountEmailMessage', `Permintaan perubahan dikirim. Periksa ${email} dan ${user.email} untuk tautan konfirmasi jika diminta oleh Supabase.`);
       renderHeader();
     } catch (error) {
       setAccountMessage('accountEmailMessage', friendlyError(error), true);
