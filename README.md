@@ -5,6 +5,7 @@ Ruang komunitas untuk berbagi cerita, pemikiran, dan ilustrasi, lalu saling mena
 ## Fitur
 
 - Daftar dan masuk dengan Supabase Auth.
+- Ubah nama profil, alamat email, dan kata sandi melalui pengaturan akun.
 - Buat, edit, dan hapus post milik sendiri; beri komentar, balas komentar, dan beri suka pada post atau komentar.
 - Terima notifikasi langsung saat post atau komentar mendapat suka, komentar baru, atau balasan.
 - Urutkan post populer dari total suka post, komentar, dan suka komentar.

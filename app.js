@@ -134,7 +134,7 @@
   function showModal(id) {
     byId(id).classList.add('show');
     document.body.style.overflow = 'hidden';
-    const focusTarget = id === 'authBackdrop' ? 'authEmail' : id === 'postBackdrop' ? 'postTitle' : null;
+    const focusTarget = id === 'authBackdrop' ? 'authEmail' : id === 'postBackdrop' ? 'postTitle' : id === 'accountBackdrop' ? 'accountName' : null;
     if (focusTarget) setTimeout(() => byId(focusTarget)?.focus(), 70);
   }
 
@@ -218,6 +218,26 @@
     return message;
   }
 
+  function openAccountSettings() {
+    const user = currentUser();
+    if (!user) { showAuth('login'); return; }
+    byId('accountName').value = user.name;
+    byId('accountEmail').value = user.email || '';
+    byId('accountNewPassword').value = '';
+    byId('accountConfirmPassword').value = '';
+    ['accountNameMessage', 'accountEmailMessage', 'accountPasswordMessage'].forEach(id => {
+      byId(id).textContent = '';
+      byId(id).classList.remove('error');
+    });
+    showModal('accountBackdrop');
+  }
+
+  function setAccountMessage(id, message, isError = false) {
+    const element = byId(id);
+    element.textContent = message;
+    element.classList.toggle('error', isError);
+  }
+
   function renderHeader() {
     const user = currentUser();
     const actions = byId('topActions');
@@ -229,14 +249,10 @@
       byId('composeAvatar').innerHTML = avatarHTML(person('Kamu', 'guest'));
       return;
     }
-    actions.innerHTML = `<div class="notification-wrap"><button class="icon-button" id="notificationButton" aria-label="Notifikasi" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-badge" id="notificationBadge" hidden></span></button><div class="notification-panel" id="notificationPanel" role="dialog" aria-label="Notifikasi" hidden></div></div>${installButtonHTML()}<button class="account-button" id="accountButton">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
+    actions.innerHTML = `<div class="notification-wrap"><button class="icon-button" id="notificationButton" aria-label="Notifikasi" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="notification-badge" id="notificationBadge" hidden></span></button><div class="notification-panel" id="notificationPanel" role="dialog" aria-label="Notifikasi" hidden></div></div>${installButtonHTML()}<button type="button" class="account-button" id="accountButton" aria-label="Pengaturan akun" title="Pengaturan akun">${avatarHTML(user, 'small')}<span class="account-name">${esc(user.name)}</span></button>`;
     bindNotificationUI();
     bindInstallButton();
-    byId('accountButton').onclick = async () => {
-      const { error } = await supabase.auth.signOut();
-      if (error) toast(friendlyError(error));
-      else toast('Kamu sudah keluar. Sampai jumpa lagi!');
-    };
+    byId('accountButton').onclick = openAccountSettings;
     byId('composeAvatar').innerHTML = avatarHTML(user);
   }
 
@@ -747,6 +763,118 @@
       }
     } catch (error) { errorEl.textContent = friendlyError(error); }
     finally { submit.disabled = false; }
+  };
+
+  byId('accountNameForm').onsubmit = async event => {
+    event.preventDefault();
+    const user = currentUser();
+    if (!user || !supabase) return;
+    const name = byId('accountName').value.trim();
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    setAccountMessage('accountNameMessage', '');
+    if (name.length < 2 || name.length > 32) {
+      setAccountMessage('accountNameMessage', 'Nama harus berisi 2 sampai 32 karakter.', true);
+      return;
+    }
+    if (name === user.name) {
+      setAccountMessage('accountNameMessage', 'Nama ini sudah digunakan di profilmu.');
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const { data: profile, error: profileError } = await supabase.from('profiles')
+        .update({ display_name: name }).eq('id', user.id).select('id').maybeSingle();
+      if (profileError) throw profileError;
+      if (!profile) throw new Error('Profil tidak ditemukan. Coba masuk kembali.');
+
+      const { data, error } = await supabase.auth.updateUser({ data: { display_name: name } });
+      if (error) {
+        const { error: rollbackError } = await supabase.from('profiles')
+          .update({ display_name: user.name }).eq('id', user.id);
+        if (rollbackError) throw new Error(`${friendlyError(error)} Nama profil database sudah berubah, tetapi nama akun belum tersinkron.`);
+        throw error;
+      }
+      authUser = data?.user || authUser;
+      renderHeader();
+      await refreshPosts();
+      setAccountMessage('accountNameMessage', 'Nama profil berhasil diperbarui.');
+      toast('Nama profil berhasil diperbarui.');
+    } catch (error) {
+      setAccountMessage('accountNameMessage', friendlyError(error), true);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+
+  byId('accountEmailForm').onsubmit = async event => {
+    event.preventDefault();
+    const user = currentUser();
+    if (!user || !supabase) return;
+    const email = byId('accountEmail').value.trim().toLowerCase();
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    setAccountMessage('accountEmailMessage', '');
+    if (email === String(user.email || '').toLowerCase()) {
+      setAccountMessage('accountEmailMessage', 'Email ini sudah terhubung dengan akunmu.');
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const { data, error } = await supabase.auth.updateUser({ email });
+      if (error) throw error;
+      authUser = data?.user || authUser;
+      const pendingEmail = data?.user?.new_email;
+      setAccountMessage('accountEmailMessage', pendingEmail
+        ? `Buka email ${email} untuk mengonfirmasi perubahan alamat.`
+        : 'Alamat email berhasil diperbarui.');
+      renderHeader();
+    } catch (error) {
+      setAccountMessage('accountEmailMessage', friendlyError(error), true);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+
+  byId('accountPasswordForm').onsubmit = async event => {
+    event.preventDefault();
+    const user = currentUser();
+    if (!user || !supabase) return;
+    const password = byId('accountNewPassword').value;
+    const confirmation = byId('accountConfirmPassword').value;
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    setAccountMessage('accountPasswordMessage', '');
+    if (password.length < 6) {
+      setAccountMessage('accountPasswordMessage', 'Kata sandi baru minimal 6 karakter.', true);
+      return;
+    }
+    if (password !== confirmation) {
+      setAccountMessage('accountPasswordMessage', 'Konfirmasi kata sandi belum sama.', true);
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) throw error;
+      byId('accountNewPassword').value = '';
+      byId('accountConfirmPassword').value = '';
+      setAccountMessage('accountPasswordMessage', 'Kata sandi berhasil diperbarui.');
+      toast('Kata sandi berhasil diperbarui.');
+    } catch (error) {
+      setAccountMessage('accountPasswordMessage', friendlyError(error), true);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+
+  byId('accountSignOut').onclick = async () => {
+    const button = byId('accountSignOut');
+    button.disabled = true;
+    const { error } = await supabase.auth.signOut();
+    button.disabled = false;
+    if (error) toast(friendlyError(error));
+    else {
+      hideModal('accountBackdrop');
+      toast('Kamu sudah keluar. Sampai jumpa lagi!');
+    }
   };
 
   function openComposer(post = null) {
