@@ -26,6 +26,9 @@
   let activeStroke = null;
   let drawingColor = '#315e46';
   let eraserActive = false;
+  let originalComposerIllustrationUrl = null;
+  let removeComposerIllustration = false;
+  let postImagePreviewObjectUrl = null;
 
   const byId = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -121,6 +124,62 @@
       if (blob) resolve(blob);
       else reject(new Error('Kanvas tidak bisa diekspor. Coba gambar ulang.'));
     }, 'image/png'));
+  }
+
+  function setPostImagePreview(url, isObjectUrl = false) {
+    if (postImagePreviewObjectUrl) URL.revokeObjectURL(postImagePreviewObjectUrl);
+    postImagePreviewObjectUrl = isObjectUrl ? url : null;
+    const preview = byId('postImagePreview');
+    const image = byId('postImagePreviewImage');
+    const removeButton = byId('removePostImage');
+    if (!url) {
+      image.removeAttribute('src');
+      preview.hidden = true;
+      removeButton.hidden = true;
+      return;
+    }
+    image.src = url;
+    preview.hidden = false;
+    removeButton.hidden = false;
+  }
+
+  async function preparePostImage(file) {
+    const supportedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!file || !supportedTypes.includes(file.type)) {
+      throw new Error('Pilih foto dengan format PNG, JPG, atau WebP.');
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      throw new Error('Ukuran foto awal maksimal 20 MB.');
+    }
+
+    const sourceUrl = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error('Foto tidak dapat dibuka. Pilih file gambar lain.'));
+        image.src = sourceUrl;
+      });
+      if (!image.naturalWidth || !image.naturalHeight) throw new Error('Dimensi foto tidak valid.');
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Foto tidak bisa diproses di browser ini.');
+
+      let scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('Foto tidak bisa diproses. Coba file gambar lain.');
+        if (blob.size <= 4 * 1024 * 1024) return blob;
+        scale *= 0.8;
+      }
+      throw new Error('Foto belum bisa diperkecil hingga batas 4 MB. Coba foto lain.');
+    } finally {
+      URL.revokeObjectURL(sourceUrl);
+    }
   }
 
   function toast(message) {
@@ -433,7 +492,7 @@
     return `<article class="post-card" data-post-id="${esc(post.id)}">
       <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div>${user?.id === post.userId ? `<div class="post-owner-actions"><button type="button" data-action="edit">Edit</button><button type="button" class="danger" data-action="delete">Hapus</button></div>` : ''}</div>
       <div class="post-content"><span class="post-category ${categoryClass(post.category)}">${esc(post.category)}</span><h3>${esc(post.title)}</h3><p>${esc(post.body)}</p></div>
-      ${post.illustrationUrl ? `<img class="post-illustration" src="${esc(post.illustrationUrl)}" alt="Ilustrasi untuk ${esc(post.title)}" loading="lazy" />` : ''}
+      ${post.illustrationUrl ? `<img class="post-illustration" src="${esc(post.illustrationUrl)}" alt="Gambar untuk ${esc(post.title)}" loading="lazy" />` : ''}
       ${post.tags.length ? `<div class="post-tags">${post.tags.map(tag => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
       <div class="post-actions">
         <button class="post-action ${liked ? 'liked' : ''}" data-action="like" aria-label="Sukai post"><svg viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}"><path d="M20.8 8.8c0 4.2-8.8 10-8.8 10s-8.8-5.8-8.8-10A4.8 4.8 0 0 1 12 6.1a4.8 4.8 0 0 1 8.8 2.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${post.likedBy.length} suka</button>
@@ -878,13 +937,18 @@
     if (!requireLogin(post ? 'mengubah post' : 'membuat post')) return;
     editingPostId = post?.id || null;
     byId('postForm').reset();
+    originalComposerIllustrationUrl = post?.illustrationUrl || null;
+    removeComposerIllustration = false;
+    byId('postImage').value = '';
+    setPostImagePreview(originalComposerIllustrationUrl);
+    byId('removePostImage').textContent = 'Hapus foto';
     byId('drawField').hidden = Boolean(post);
     byId('drawDisclosure').open = false;
     resetDrawing();
     byId('postError').textContent = '';
     byId('postModalTitle').textContent = post ? 'Edit post' : 'Bagikan isi pikiranmu';
     byId('postModalSubtitle').textContent = post
-      ? 'Perbarui cerita yang sudah kamu bagikan.'
+      ? 'Perbarui cerita atau foto yang sudah kamu bagikan.'
       : 'Tulisanmu mungkin jadi awal percakapan yang berarti.';
     byId('postForm').querySelector('[type="submit"]').textContent = post ? 'Simpan perubahan' : 'Terbitkan cerita';
     if (post) {
@@ -899,6 +963,37 @@
   byId('composeTrigger').onclick = () => openComposer();
   byId('promptButton').onclick = () => openComposer();
   byId('mobileCompose').onclick = () => openComposer();
+  byId('postImage').addEventListener('change', event => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 20 * 1024 * 1024) {
+      input.value = '';
+      setPostImagePreview(removeComposerIllustration ? null : originalComposerIllustrationUrl);
+      byId('removePostImage').textContent = removeComposerIllustration ? 'Pulihkan foto' : 'Hapus foto';
+      byId('postError').textContent = 'Pilih PNG, JPG, atau WebP berukuran maksimal 20 MB.';
+      return;
+    }
+    removeComposerIllustration = false;
+    drawingStrokes = [];
+    redrawCanvas();
+    setPostImagePreview(URL.createObjectURL(file), true);
+    byId('removePostImage').textContent = 'Batalkan foto baru';
+    byId('postError').textContent = '';
+  });
+  byId('removePostImage').addEventListener('click', () => {
+    const input = byId('postImage');
+    if (input.files?.length) {
+      input.value = '';
+      setPostImagePreview(removeComposerIllustration ? null : originalComposerIllustrationUrl);
+      byId('removePostImage').textContent = removeComposerIllustration ? 'Pulihkan foto' : 'Hapus foto';
+      return;
+    }
+    if (!originalComposerIllustrationUrl) return;
+    removeComposerIllustration = !removeComposerIllustration;
+    setPostImagePreview(removeComposerIllustration ? null : originalComposerIllustrationUrl);
+    byId('removePostImage').textContent = removeComposerIllustration ? 'Pulihkan foto' : 'Hapus foto';
+  });
     byId('postBody').addEventListener('input', event => byId('charCount').textContent = `${event.target.value.length} / 1600`);
 
   document.querySelectorAll('[data-draw-color]').forEach(button => button.addEventListener('click', () => {
@@ -923,6 +1018,11 @@
   });
   drawingCanvas.addEventListener('pointerdown', event => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (byId('postImage').files?.length) {
+      byId('postImage').value = '';
+      setPostImagePreview(removeComposerIllustration ? null : originalComposerIllustrationUrl);
+      byId('removePostImage').textContent = removeComposerIllustration ? 'Pulihkan foto' : 'Hapus foto';
+    }
     event.preventDefault();
     const bounds = drawingCanvas.getBoundingClientRect();
     const point = {
@@ -970,47 +1070,77 @@
     const tags = byId('postTags').value.split(',').map(tag => tag.trim().replace(/^#/, '')).filter(Boolean).slice(0, 5);
     const submit = byId('postForm').querySelector('[type="submit"]');
     const wasEditing = Boolean(editingPostId);
+    const selectedImage = byId('postImage').files?.[0] || null;
+    const previousIllustrationUrl = originalComposerIllustrationUrl;
+    const previousIllustrationPath = illustrationStoragePath(previousIllustrationUrl);
     submit.disabled = true;
     errorEl.textContent = '';
     let illustrationPath = null;
+    let illustrationCleanupFailed = false;
     try {
       const user = currentUser();
       const changes = { title, body, category: byId('postCategory').value, tags };
-      if (editingPostId) {
+      let illustrationUrl = removeComposerIllustration ? null : previousIllustrationUrl;
+      if (selectedImage) {
+        illustrationPath = user.id + '/' + crypto.randomUUID() + '.png';
+        const { error: uploadError } = await supabase.storage
+          .from(illustrationBucket)
+          .upload(illustrationPath, await preparePostImage(selectedImage), {
+            cacheControl: '3600', contentType: 'image/png', upsert: false
+          });
+        if (uploadError) throw uploadError;
+        illustrationUrl = supabase.storage.from(illustrationBucket).getPublicUrl(illustrationPath).data.publicUrl;
+      } else if (!wasEditing && drawingStrokes.length) {
+        illustrationPath = user.id + '/' + crypto.randomUUID() + '.png';
+        const { error: uploadError } = await supabase.storage
+          .from(illustrationBucket)
+          .upload(illustrationPath, await canvasBlob(), {
+            cacheControl: '3600', contentType: 'image/png', upsert: false
+          });
+        if (uploadError) throw uploadError;
+        illustrationUrl = supabase.storage.from(illustrationBucket).getPublicUrl(illustrationPath).data.publicUrl;
+      }
+
+      if (wasEditing) {
         const { data, error } = await supabase.from('posts')
-          .update(changes)
+          .update({ ...changes, illustration_url: illustrationUrl })
           .eq('id', editingPostId)
           .eq('user_id', user.id)
           .select('id')
           .maybeSingle();
         if (error) throw error;
         if (!data) throw new Error('Post tidak tersedia atau bukan milik akunmu.');
-      } else {
-        let illustrationUrl = null;
-        if (drawingStrokes.length) {
-          illustrationPath = `${user.id}/${crypto.randomUUID()}.png`;
-          const { error: uploadError } = await supabase.storage
-            .from(illustrationBucket)
-            .upload(illustrationPath, await canvasBlob(), {
-              cacheControl: '3600', contentType: 'image/png', upsert: false
-            });
-          if (uploadError) throw uploadError;
-          illustrationUrl = supabase.storage.from(illustrationBucket).getPublicUrl(illustrationPath).data.publicUrl;
+        if (previousIllustrationPath && (selectedImage || removeComposerIllustration)) {
+          try {
+            const { error: cleanupError } = await supabase.storage
+              .from(illustrationBucket)
+              .remove([previousIllustrationPath]);
+            illustrationCleanupFailed = Boolean(cleanupError);
+          } catch {
+            illustrationCleanupFailed = true;
+          }
         }
+      } else {
         const { error } = await supabase.from('posts').insert({
           ...changes, user_id: user.id, illustration_url: illustrationUrl
         });
-        if (error) {
-          if (illustrationPath) await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
-          throw error;
-        }
+        if (error) throw error;
       }
     } catch (error) {
+      if (illustrationPath) {
+        try {
+          await supabase.storage.from(illustrationBucket).remove([illustrationPath]);
+        } catch {}
+      }
       errorEl.textContent = friendlyError(error);
       submit.disabled = false;
       return;
     }
     submit.disabled = false;
+    setPostImagePreview(null);
+    byId('postImage').value = '';
+    originalComposerIllustrationUrl = null;
+    removeComposerIllustration = false;
     editingPostId = null;
     hideModal('postBackdrop');
     activeFilter = 'all';
@@ -1019,7 +1149,11 @@
     setFilter('all');
     await refreshPosts();
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    toast(wasEditing ? 'Perubahan post berhasil disimpan.' : 'Ceritamu sudah terbit. Terima kasih sudah berbagi!');
+    if (illustrationCleanupFailed) {
+      toast('Post tersimpan, tetapi foto lama belum berhasil dihapus.');
+    } else {
+      toast(wasEditing ? 'Perubahan post berhasil disimpan.' : 'Ceritamu sudah terbit. Terima kasih sudah berbagi!');
+    }
   };
 
   byId('searchInput').addEventListener('input', event => {
