@@ -1,10 +1,10 @@
-const CACHE_NAME = 'ruang-imajinasi-shell-v4';
+const CACHE_NAME = 'ruang-imajinasi-shell-v5';
 const BASE_URL = new URL('./', self.location.href);
 const APP_SHELL = [
   BASE_URL.href,
   new URL('index.html', BASE_URL).href,
   new URL('manifest.webmanifest?v=2', BASE_URL).href,
-  new URL('app.js?v=post-photo-20270101', BASE_URL).href,
+  new URL('app.js?v=post-shapes-20270101', BASE_URL).href,
   new URL('supabase-config.js', BASE_URL).href,
   new URL('favicon.ico?v=2', BASE_URL).href,
   new URL('favicon.svg?v=2', BASE_URL).href,
