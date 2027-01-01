@@ -27,6 +27,15 @@
   let drawingColor = '#315e46';
   let eraserActive = false;
   let activeDrawTool = 'pen';
+  let fillShapes = false;
+  let drawingUndoActions = [];
+  let drawingRedoActions = [];
+  let selectedDrawingObject = null;
+  let activeTransform = null;
+  let draftSaveTimer = null;
+  let postBookmarks = [];
+  let bookmarkCollections = ['Favorit'];
+  let bookmarkPostId = null;
   let originalComposerIllustrationUrl = null;
   let removeComposerIllustration = false;
   let postImagePreviewObjectUrl = null;
@@ -109,6 +118,7 @@
 
     context.save();
     context.strokeStyle = stroke.erase ? '#ffffff' : stroke.color;
+    context.fillStyle = stroke.erase ? '#ffffff' : stroke.color;
     context.lineWidth = stroke.width;
     context.lineCap = 'round';
     context.lineJoin = 'round';
@@ -142,12 +152,27 @@
       context.closePath();
     }
 
+    if (stroke.fill && ['rectangle', 'ellipse', 'triangle'].includes(stroke.tool)) context.fill();
     context.stroke();
+    context.restore();
+  }
+
+  function paintText(context, stroke) {
+    const point = stroke.points[0];
+    context.save();
+    context.fillStyle = stroke.color;
+    context.font = (stroke.fontSize || 24) + 'px Manrope, sans-serif';
+    context.textBaseline = 'top';
+    context.fillText(stroke.text, point.x * drawingCanvas.width, point.y * drawingCanvas.height);
     context.restore();
   }
 
   function paintDrawingStroke(context, stroke) {
     if (!stroke.points.length) return;
+    if (stroke.tool === 'text') {
+      paintText(context, stroke);
+      return;
+    }
     if (stroke.tool && !['pen', 'eraser'].includes(stroke.tool)) {
       paintShape(context, stroke);
       return;
@@ -158,16 +183,58 @@
     }
   }
 
-  function redrawCanvas() {
+  function getDrawingObjectBounds(stroke) {
+    if (stroke.tool === 'text') {
+      const point = stroke.points[0];
+      drawingContext.save();
+      drawingContext.font = (stroke.fontSize || 24) + 'px Manrope, sans-serif';
+      const width = Math.max(12, drawingContext.measureText(stroke.text).width);
+      drawingContext.restore();
+      const left = point.x * drawingCanvas.width;
+      const top = point.y * drawingCanvas.height;
+      return { left, top, right: left + width, bottom: top + Math.max(14, (stroke.fontSize || 24) * 1.25) };
+    }
+    const xs = stroke.points.map(point => point.x * drawingCanvas.width);
+    const ys = stroke.points.map(point => point.y * drawingCanvas.height);
+    const centerX = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const centerY = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const halfWidth = Math.max(5, (Math.max(...xs) - Math.min(...xs)) / 2);
+    const halfHeight = Math.max(5, (Math.max(...ys) - Math.min(...ys)) / 2);
+    return { left: centerX - halfWidth, top: centerY - halfHeight, right: centerX + halfWidth, bottom: centerY + halfHeight };
+  }
+
+  function paintDrawingSelection() {
+    if (!selectedDrawingObject || !drawingStrokes.includes(selectedDrawingObject)) return;
+    const bounds = getDrawingObjectBounds(selectedDrawingObject);
+    drawingContext.save();
+    drawingContext.strokeStyle = '#315e46';
+    drawingContext.lineWidth = 1.5;
+    drawingContext.setLineDash([5, 4]);
+    drawingContext.strokeRect(bounds.left - 4, bounds.top - 4, bounds.right - bounds.left + 8, bounds.bottom - bounds.top + 8);
+    drawingContext.setLineDash([]);
+    drawingContext.fillStyle = '#ffffff';
+    drawingContext.strokeStyle = '#315e46';
+    drawingContext.lineWidth = 1.5;
+    drawingContext.fillRect(bounds.right, bounds.bottom, 9, 9);
+    drawingContext.strokeRect(bounds.right, bounds.bottom, 9, 9);
+    drawingContext.restore();
+  }
+
+  function redrawCanvas(showSelection = true) {
     drawingContext.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     drawingContext.fillStyle = '#ffffff';
     drawingContext.fillRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     drawingStrokes.forEach(stroke => paintDrawingStroke(drawingContext, stroke));
-    byId('undoDrawing').disabled = drawingStrokes.length === 0;
+    if (showSelection) paintDrawingSelection();
+    byId('undoDrawing').disabled = drawingUndoActions.length === 0;
+    byId('redoDrawing').disabled = drawingRedoActions.length === 0;
     byId('clearDrawing').disabled = drawingStrokes.length === 0;
-    byId('drawHint').textContent = drawingStrokes.length
-      ? 'Ilustrasi ini akan tampil bersama post-mu.'
-      : 'Pilih pensil atau bentuk, lalu seret di kanvas.';
+    byId('deleteDrawingObject').disabled = !selectedDrawingObject;
+    byId('drawHint').textContent = selectedDrawingObject
+      ? 'Seret untuk memindahkan; tarik kotak sudut untuk mengubah ukuran.'
+      : drawingStrokes.length
+        ? 'Ilustrasi ini akan tampil bersama post-mu.'
+        : 'Pilih alat, lalu gambar di kanvas.';
   }
 
   function syncDrawingTools() {
@@ -178,19 +245,188 @@
     });
     byId('eraserButton').classList.toggle('selected', eraserActive);
     byId('eraserButton').setAttribute('aria-pressed', String(eraserActive));
+    byId('fillShapeButton').classList.toggle('selected', fillShapes);
+    byId('fillShapeButton').setAttribute('aria-pressed', String(fillShapes));
+    byId('drawingTextControls').hidden = activeDrawTool !== 'text';
+    drawingCanvas.style.cursor = activeDrawTool === 'select' ? 'default' : activeDrawTool === 'text' ? 'text' : 'crosshair';
+  }
+
+  function drawingPointFromEvent(event) {
+    const bounds = drawingCanvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+      y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
+    };
+  }
+
+  function copyDrawingPoints(points) {
+    return points.map(point => ({ x: point.x, y: point.y }));
+  }
+
+  function recordDrawingAction(action) {
+    drawingUndoActions.push(action);
+    drawingRedoActions = [];
+  }
+
+  function applyDrawingAction(action, redo) {
+    if (action.type === 'stroke') {
+      if (redo) {
+        if (!drawingStrokes.includes(action.stroke)) drawingStrokes.push(action.stroke);
+      } else {
+        const index = drawingStrokes.indexOf(action.stroke);
+        if (index >= 0) drawingStrokes.splice(index, 1);
+      }
+    } else if (action.type === 'clear') {
+      drawingStrokes = redo ? [] : action.previous.slice();
+    } else if (action.type === 'delete') {
+      if (redo) {
+        const index = drawingStrokes.indexOf(action.stroke);
+        if (index >= 0) drawingStrokes.splice(index, 1);
+      } else {
+        drawingStrokes.splice(Math.min(action.index, drawingStrokes.length), 0, action.stroke);
+      }
+    } else if (action.type === 'transform') {
+      action.stroke.points = copyDrawingPoints(redo ? action.afterPoints : action.beforePoints);
+      if (action.stroke.tool === 'text') action.stroke.fontSize = redo ? action.afterFontSize : action.beforeFontSize;
+    }
+    selectedDrawingObject = null;
+    redrawCanvas();
+  }
+
+  function undoCanvasAction() {
+    const action = drawingUndoActions.pop();
+    if (!action) return;
+    applyDrawingAction(action, false);
+    drawingRedoActions.push(action);
+    redrawCanvas();
+    scheduleDraftSave();
+  }
+
+  function redoCanvasAction() {
+    const action = drawingRedoActions.pop();
+    if (!action) return;
+    applyDrawingAction(action, true);
+    drawingUndoActions.push(action);
+    redrawCanvas();
+    scheduleDraftSave();
+  }
+
+  function findDrawingObject(point) {
+    const x = point.x * drawingCanvas.width;
+    const y = point.y * drawingCanvas.height;
+    for (let index = drawingStrokes.length - 1; index >= 0; index -= 1) {
+      const object = drawingStrokes[index];
+      const bounds = getDrawingObjectBounds(object);
+      if (x >= bounds.left - 8 && x <= bounds.right + 8 && y >= bounds.top - 8 && y <= bounds.bottom + 8) return object;
+    }
+    return null;
+  }
+
+  function isOnResizeHandle(object, point) {
+    const bounds = getDrawingObjectBounds(object);
+    const x = point.x * drawingCanvas.width;
+    const y = point.y * drawingCanvas.height;
+    return Math.abs(x - bounds.right) <= 12 && Math.abs(y - bounds.bottom) <= 12;
+  }
+
+  function beginObjectTransform(point) {
+    const resizing = selectedDrawingObject && drawingStrokes.includes(selectedDrawingObject) && isOnResizeHandle(selectedDrawingObject, point);
+    const object = resizing ? selectedDrawingObject : findDrawingObject(point);
+    selectedDrawingObject = object;
+    activeTransform = object ? {
+      stroke: object,
+      mode: resizing ? 'resize' : 'move',
+      bounds: getDrawingObjectBounds(object),
+      startPoint: point,
+      beforePoints: copyDrawingPoints(object.points),
+      beforeFontSize: object.fontSize || null,
+      moved: false
+    } : null;
+    redrawCanvas();
+  }
+
+  function updateObjectTransform(point) {
+    if (!activeTransform) return;
+    const transform = activeTransform;
+    const stroke = transform.stroke;
+    transform.moved = true;
+    if (transform.mode === 'move') {
+      const dx = point.x - transform.startPoint.x;
+      const dy = point.y - transform.startPoint.y;
+      stroke.points = transform.beforePoints.map(item => ({
+        x: Math.max(0, Math.min(1, item.x + dx)),
+        y: Math.max(0, Math.min(1, item.y + dy))
+      }));
+    } else {
+      const left = transform.bounds.left / drawingCanvas.width;
+      const top = transform.bounds.top / drawingCanvas.height;
+      const baseWidth = Math.max(8 / drawingCanvas.width, (transform.bounds.right - transform.bounds.left) / drawingCanvas.width);
+      const baseHeight = Math.max(8 / drawingCanvas.height, (transform.bounds.bottom - transform.bounds.top) / drawingCanvas.height);
+      const right = Math.max(left + 8 / drawingCanvas.width, Math.min(1, point.x));
+      const bottom = Math.max(top + 8 / drawingCanvas.height, Math.min(1, point.y));
+      const scaleX = (right - left) / baseWidth;
+      const scaleY = (bottom - top) / baseHeight;
+      stroke.points = transform.beforePoints.map(item => ({
+        x: Math.max(0, Math.min(1, left + (item.x - left) * scaleX)),
+        y: Math.max(0, Math.min(1, top + (item.y - top) * scaleY))
+      }));
+      if (stroke.tool === 'text') stroke.fontSize = Math.max(8, Math.min(96, transform.beforeFontSize * Math.max(scaleX, scaleY)));
+    }
+    redrawCanvas();
+  }
+
+  function finishObjectTransform() {
+    if (!activeTransform) return false;
+    const transform = activeTransform;
+    activeTransform = null;
+    const changed = transform.moved && (
+      JSON.stringify(transform.beforePoints) !== JSON.stringify(transform.stroke.points) ||
+      transform.beforeFontSize !== (transform.stroke.fontSize || null)
+    );
+    if (changed) {
+      recordDrawingAction({
+        type: 'transform',
+        stroke: transform.stroke,
+        beforePoints: transform.beforePoints,
+        afterPoints: copyDrawingPoints(transform.stroke.points),
+        beforeFontSize: transform.beforeFontSize,
+        afterFontSize: transform.stroke.fontSize || null
+      });
+      scheduleDraftSave();
+    }
+    redrawCanvas();
+    return true;
+  }
+
+  function deleteSelectedDrawingObject() {
+    if (!selectedDrawingObject) return;
+    const index = drawingStrokes.indexOf(selectedDrawingObject);
+    if (index < 0) return;
+    const stroke = drawingStrokes.splice(index, 1)[0];
+    recordDrawingAction({ type: 'delete', stroke, index });
+    selectedDrawingObject = null;
+    redrawCanvas();
+    scheduleDraftSave();
   }
 
   function resetDrawing() {
     drawingStrokes = [];
+    drawingUndoActions = [];
+    drawingRedoActions = [];
     activeStroke = null;
+    activeTransform = null;
+    selectedDrawingObject = null;
     eraserActive = false;
+    fillShapes = false;
     activeDrawTool = 'pen';
     syncDrawingTools();
     redrawCanvas();
   }
 
   function canvasBlob() {
+    redrawCanvas(false);
     return new Promise((resolve, reject) => drawingCanvas.toBlob(blob => {
+      redrawCanvas(true);
       if (blob) resolve(blob);
       else reject(new Error('Kanvas tidak bisa diekspor. Coba gambar ulang.'));
     }, 'image/png'));
@@ -554,11 +790,151 @@
       '</div></div>';
   }
 
+  function bookmarkStorageKey(userId, kind) {
+    return 'ri-' + kind + '-v1:' + userId;
+  }
+
+  function loadBookmarkData() {
+    const user = currentUser();
+    if (!user) {
+      postBookmarks = [];
+      bookmarkCollections = ['Favorit'];
+      return;
+    }
+    try {
+      const savedCollections = JSON.parse(localStorage.getItem(bookmarkStorageKey(user.id, 'collections')) || '["Favorit"]');
+      const savedBookmarks = JSON.parse(localStorage.getItem(bookmarkStorageKey(user.id, 'bookmarks')) || '[]');
+      bookmarkCollections = [...new Set((Array.isArray(savedCollections) ? savedCollections : ['Favorit'])
+        .map(name => String(name).trim().slice(0, 32)).filter(Boolean))];
+      if (!bookmarkCollections.length) bookmarkCollections = ['Favorit'];
+      postBookmarks = (Array.isArray(savedBookmarks) ? savedBookmarks : [])
+        .filter(item => item && typeof item.postId === 'string' && typeof item.collection === 'string')
+        .map(item => ({ postId: item.postId, collection: String(item.collection).trim().slice(0, 32) }))
+        .filter(item => item.collection);
+      postBookmarks.forEach(item => {
+        if (!bookmarkCollections.includes(item.collection)) bookmarkCollections.push(item.collection);
+      });
+    } catch {
+      bookmarkCollections = ['Favorit'];
+      postBookmarks = [];
+    }
+  }
+
+  function persistBookmarkData() {
+    const user = currentUser();
+    if (!user) return false;
+    try {
+      localStorage.setItem(bookmarkStorageKey(user.id, 'collections'), JSON.stringify(bookmarkCollections));
+      localStorage.setItem(bookmarkStorageKey(user.id, 'bookmarks'), JSON.stringify(postBookmarks));
+      return true;
+    } catch {
+      toast('Bookmark tidak bisa disimpan di penyimpanan browser ini.');
+      return false;
+    }
+  }
+
+  function isPostBookmarked(postId) {
+    return postBookmarks.some(item => item.postId === postId);
+  }
+
+  function updateBookmarkCollectionOptions(preferred = '') {
+    const select = byId('bookmarkCollectionSelect');
+    const names = bookmarkCollections.length ? bookmarkCollections : ['Favorit'];
+    select.innerHTML = names.map(name => '<option value="' + esc(name) + '">' + esc(name) + '</option>').join('');
+    select.value = names.includes(preferred) ? preferred : names[0];
+    byId('deleteBookmarkCollectionButton').disabled = names.length < 2;
+    updateBookmarkRemoveButton();
+  }
+
+  function updateBookmarkRemoveButton() {
+    const collection = byId('bookmarkCollectionSelect').value;
+    const saved = bookmarkPostId && postBookmarks.some(item => item.postId === bookmarkPostId && item.collection === collection);
+    byId('removeBookmarkButton').hidden = !saved;
+  }
+
+  function openBookmarkManager(postId = null) {
+    if (!requireLogin('mengelola bookmark')) return;
+    bookmarkPostId = postId;
+    const post = postId ? posts.find(item => item.id === postId) : null;
+    byId('bookmarkModalTitle').textContent = post ? 'Simpan cerita' : 'Kelola koleksi';
+    byId('bookmarkTargetTitle').textContent = post ? post.title : 'Buat koleksi atau hapus koleksi yang tidak dipakai.';
+    byId('bookmarkTarget').hidden = !post;
+    byId('bookmarkSaveButton').hidden = !post;
+    byId('bookmarkError').textContent = '';
+    const preferred = postBookmarks.find(item => item.postId === postId)?.collection || '';
+    updateBookmarkCollectionOptions(preferred);
+    showModal('bookmarkBackdrop');
+  }
+
+  function draftStorageKey(userId) {
+    return 'ri-story-draft-v1:' + userId;
+  }
+
+  function readComposerDraft() {
+    const user = currentUser();
+    if (!user) return null;
+    try {
+      const value = localStorage.getItem(draftStorageKey(user.id));
+      if (!value) return null;
+      const draft = JSON.parse(value);
+      return draft && typeof draft === 'object' ? draft : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function updateDraftButton() {
+    const button = byId('resumeDraftButton');
+    if (button) button.hidden = !readComposerDraft();
+  }
+
+  function saveComposerDraft() {
+    const user = currentUser();
+    if (!user || editingPostId) return false;
+    const draft = {
+      title: byId('postTitle').value,
+      body: byId('postBody').value,
+      category: byId('postCategory').value,
+      tags: byId('postTags').value,
+      drawingStrokes,
+      activeDrawTool,
+      fillShapes,
+      drawingColor,
+      drawSize: byId('drawSize').value,
+      drawText: byId('drawTextValue').value,
+      drawTextSize: byId('drawTextSize').value,
+      updatedAt: Date.now()
+    };
+    if (!draft.title.trim() && !draft.body.trim() && !draft.tags.trim() && !drawingStrokes.length) return false;
+    try {
+      localStorage.setItem(draftStorageKey(user.id), JSON.stringify(draft));
+      updateDraftButton();
+      return true;
+    } catch {
+      toast('Draf tidak bisa disimpan. Ruang penyimpanan browser mungkin penuh.');
+      return false;
+    }
+  }
+
+  function scheduleDraftSave() {
+    if (!currentUser() || editingPostId) return;
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(saveComposerDraft, 500);
+  }
+
+  function clearComposerDraft() {
+    const user = currentUser();
+    if (!user) return;
+    try { localStorage.removeItem(draftStorageKey(user.id)); } catch {}
+    updateDraftButton();
+  }
+
   function renderPost(post) {
     const user = currentUser();
     const liked = user && post.likedBy.includes(user.id);
     const comments = post.comments;
     const author = person(post.author, post.userId);
+    const bookmarked = isPostBookmarked(post.id);
     return `<article class="post-card" data-post-id="${esc(post.id)}">
       <div class="post-head">${avatarHTML(author)}<div class="post-author"><div class="author-name">${esc(post.author)}</div><div class="author-meta">Anggota Ruang Imajinasi<span class="separator">·</span>${timeAgo(post.createdAt)}</div></div>${user?.id === post.userId ? `<div class="post-owner-actions"><button type="button" data-action="edit">Edit</button><button type="button" class="danger" data-action="delete">Hapus</button></div>` : ''}</div>
       <div class="post-content"><span class="post-category ${categoryClass(post.category)}">${esc(post.category)}</span><h3>${esc(post.title)}</h3><p>${esc(post.body)}</p></div>
@@ -567,6 +943,7 @@
       <div class="post-actions">
         <button class="post-action ${liked ? 'liked' : ''}" data-action="like" aria-label="Sukai post"><svg viewBox="0 0 24 24" fill="${liked ? 'currentColor' : 'none'}"><path d="M20.8 8.8c0 4.2-8.8 10-8.8 10s-8.8-5.8-8.8-10A4.8 4.8 0 0 1 12 6.1a4.8 4.8 0 0 1 8.8 2.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${post.likedBy.length} suka</button>
         <button type="button" class="post-action comments" data-action="comments" aria-controls="comments-${esc(post.id)}" aria-expanded="${openCommentIds.has(post.id)}"><svg viewBox="0 0 24 24" fill="none"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-1 2v-5.5a7.5 7.5 0 1 1 16-4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>${comments.length} komentar</button>
+        <button type="button" class="post-action ${bookmarked ? 'liked' : ''}" data-action="bookmark" aria-pressed="${Boolean(bookmarked)}">${bookmarked ? '★ Tersimpan' : '☆ Simpan'}</button>
         <button class="post-action" data-action="share"><svg viewBox="0 0 24 24" fill="none"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Bagikan</button>
       </div>
       <div class="comments-panel ${openCommentIds.has(post.id) ? 'open' : ''}" id="comments-${esc(post.id)}">
@@ -578,8 +955,10 @@
 
   function render() {
     renderHeader();
+    updateDraftButton();
+    const savedPostIds = new Set(postBookmarks.map(item => item.postId));
     const filtered = posts.filter(post =>
-      (activeFilter === 'all' || post.category === activeFilter) &&
+      (activeFilter === 'all' || (activeFilter === 'saved' ? savedPostIds.has(post.id) : post.category === activeFilter)) &&
       (!searchQuery || `${post.author} ${post.title} ${post.body} ${post.tags.join(' ')}`.toLowerCase().includes(searchQuery))
     );
     const sorted = [...filtered].sort((a, b) => {
@@ -589,7 +968,7 @@
       }
       return new Date(b.createdAt) - new Date(a.createdAt);
     });
-    byId('feedHeading').textContent = activeFilter === 'all' ? 'Cerita dari ruang ini' : `Ruang ${activeFilter}`;
+    byId('feedHeading').textContent = activeFilter === 'all' ? 'Cerita dari ruang ini' : activeFilter === 'saved' ? 'Cerita tersimpan' : `Ruang ${activeFilter}`;
     byId('feed').innerHTML = sorted.length ? sorted.map(renderPost).join('') : `<div class="empty-state"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3.5c1.4 4.3 3 6.1 8.5 8.5-5.5 2.3-7.1 4.1-8.5 8.5-1.4-4.4-3-6.2-8.5-8.5 5.5-2.4 7.1-4.2 8.5-8.5Z" stroke="currentColor" stroke-width="1.5"/></svg></div><strong>${searchQuery ? 'Belum ada cerita yang cocok' : 'Ruang ini masih menunggu ceritamu'}</strong><p>${searchQuery ? 'Coba kata kunci lain untuk menemukan inspirasi.' : 'Jadilah yang pertama membagikan sesuatu di sini.'}</p></div>`;
     bindPostActions();
   }
@@ -708,6 +1087,8 @@
   async function bindPostActions() {
     document.querySelectorAll('.post-card').forEach(card => {
       const postId = card.dataset.postId;
+      const bookmarkButton = card.querySelector('[data-action="bookmark"]');
+      if (bookmarkButton) bookmarkButton.onclick = () => openBookmarkManager(postId);
       card.querySelector('[data-action="like"]').onclick = async () => {
         if (!requireLogin('menyukai post')) return;
         const user = currentUser();
@@ -842,6 +1223,7 @@
   });
 
   function setFilter(filter) {
+    if (filter === 'saved' && !requireLogin('melihat cerita tersimpan')) return;
     activeFilter = filter;
     document.querySelectorAll('[data-filter]').forEach(el => el.classList.toggle('active', el.dataset.filter === filter));
     render();
@@ -849,12 +1231,66 @@
   }
 
   document.querySelectorAll('[data-filter]').forEach(el => el.addEventListener('click', () => setFilter(el.dataset.filter)));
+  byId('manageCollectionsButton').onclick = () => openBookmarkManager();
+  byId('bookmarkCollectionSelect').addEventListener('change', updateBookmarkRemoveButton);
+  byId('createBookmarkCollectionButton').onclick = () => {
+    const input = byId('newBookmarkCollectionInput');
+    const name = input.value.trim().slice(0, 32);
+    if (!name) { byId('bookmarkError').textContent = 'Tulis nama koleksi terlebih dahulu.'; return; }
+    const existing = bookmarkCollections.find(item => item.toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (existing) {
+      updateBookmarkCollectionOptions(existing);
+      byId('bookmarkError').textContent = 'Nama koleksi itu sudah ada.';
+      return;
+    }
+    bookmarkCollections.push(name);
+    if (!persistBookmarkData()) return;
+    input.value = '';
+    byId('bookmarkError').textContent = '';
+    updateBookmarkCollectionOptions(name);
+    render();
+  };
+  byId('bookmarkSaveButton').onclick = () => {
+    if (!bookmarkPostId) return;
+    const collection = byId('bookmarkCollectionSelect').value;
+    if (!postBookmarks.some(item => item.postId === bookmarkPostId && item.collection === collection)) {
+      postBookmarks.push({ postId: bookmarkPostId, collection });
+      if (!persistBookmarkData()) return;
+    }
+    hideModal('bookmarkBackdrop');
+    render();
+    toast('Cerita ditambahkan ke koleksi.');
+  };
+  byId('removeBookmarkButton').onclick = () => {
+    if (!bookmarkPostId) return;
+    const collection = byId('bookmarkCollectionSelect').value;
+    postBookmarks = postBookmarks.filter(item => item.postId !== bookmarkPostId || item.collection !== collection);
+    if (!persistBookmarkData()) return;
+    updateBookmarkRemoveButton();
+    render();
+    toast('Cerita dihapus dari koleksi.');
+  };
+  byId('deleteBookmarkCollectionButton').onclick = () => {
+    const collection = byId('bookmarkCollectionSelect').value;
+    if (!collection || bookmarkCollections.length < 2) return;
+    if (!window.confirm(`Hapus koleksi “${collection}” dan cerita yang tersimpan di dalamnya?`)) return;
+    bookmarkCollections = bookmarkCollections.filter(item => item !== collection);
+    postBookmarks = postBookmarks.filter(item => item.collection !== collection);
+    if (!persistBookmarkData()) return;
+    updateBookmarkCollectionOptions();
+    render();
+  };
   document.querySelectorAll('[data-close]').forEach(el => el.addEventListener('click', () => hideModal(el.dataset.close)));
   document.querySelectorAll('.modal-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => {
     if (event.target === backdrop) hideModal(backdrop.id);
   }));
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') document.querySelectorAll('.modal-backdrop.show').forEach(el => hideModal(el.id));
+    const tagName = event.target?.tagName?.toLowerCase();
+    if ((event.key === 'Delete' || event.key === 'Backspace') && byId('postBackdrop').classList.contains('show') && activeDrawTool === 'select' && !['input', 'textarea', 'select'].includes(tagName) && selectedDrawingObject) {
+      event.preventDefault();
+      deleteSelectedDrawingObject();
+    }
   });
   document.addEventListener('click', event => {
     if (event.target.closest('.notification-wrap')) return;
@@ -1003,8 +1439,9 @@
     }
   };
 
-  function openComposer(post = null) {
+  function openComposer(post = null, resumeDraft = false) {
     if (!requireLogin(post ? 'mengubah post' : 'membuat post')) return;
+    const draft = !post && (resumeDraft || readComposerDraft()) ? readComposerDraft() : null;
     editingPostId = post?.id || null;
     byId('postForm').reset();
     originalComposerIllustrationUrl = post?.illustrationUrl || null;
@@ -1013,13 +1450,36 @@
     setPostImagePreview(originalComposerIllustrationUrl);
     byId('removePostImage').textContent = 'Hapus foto';
     byId('drawField').hidden = Boolean(post);
-    byId('drawDisclosure').open = false;
+    byId('drawDisclosure').open = Boolean(draft?.drawingStrokes?.length);
     resetDrawing();
+    if (draft) {
+      byId('postTitle').value = String(draft.title || '');
+      byId('postBody').value = String(draft.body || '');
+      byId('postCategory').value = ['Cerita', 'Pemikiran', 'Seni'].includes(draft.category) ? draft.category : 'Cerita';
+      byId('postTags').value = String(draft.tags || '');
+      drawingStrokes = Array.isArray(draft.drawingStrokes)
+        ? draft.drawingStrokes.filter(stroke => stroke && Array.isArray(stroke.points) && stroke.points.length)
+        : [];
+      const tools = ['pen', 'line', 'arrow', 'rectangle', 'ellipse', 'triangle', 'select', 'text'];
+      activeDrawTool = tools.includes(draft.activeDrawTool) ? draft.activeDrawTool : 'pen';
+      fillShapes = Boolean(draft.fillShapes);
+      drawingColor = /^#[0-9a-f]{6}$/i.test(draft.drawingColor || '') ? draft.drawingColor : '#315e46';
+      byId('drawSize').value = ['3', '7', '14'].includes(String(draft.drawSize)) ? String(draft.drawSize) : '7';
+      byId('drawTextValue').value = String(draft.drawText || '');
+      byId('drawTextSize').value = ['16', '24', '36', '48'].includes(String(draft.drawTextSize)) ? String(draft.drawTextSize) : '24';
+      document.querySelectorAll('[data-draw-color]').forEach(button => button.classList.toggle('selected', button.dataset.drawColor === drawingColor));
+      drawingUndoActions = [];
+      drawingRedoActions = [];
+      selectedDrawingObject = null;
+    }
+    syncDrawingTools();
+    redrawCanvas();
     byId('postError').textContent = '';
     byId('postModalTitle').textContent = post ? 'Edit post' : 'Bagikan isi pikiranmu';
     byId('postModalSubtitle').textContent = post
       ? 'Perbarui cerita atau foto yang sudah kamu bagikan.'
-      : 'Tulisanmu mungkin jadi awal percakapan yang berarti.';
+      : draft ? 'Draf terakhirmu sudah dipulihkan. Foto pilihan perlu ditambahkan lagi.' : 'Tulisanmu mungkin jadi awal percakapan yang berarti.';
+    byId('saveDraftButton').hidden = Boolean(post);
     byId('postForm').querySelector('[type="submit"]').textContent = post ? 'Simpan perubahan' : 'Terbitkan cerita';
     if (post) {
       byId('postTitle').value = post.title;
@@ -1033,6 +1493,15 @@
   byId('composeTrigger').onclick = () => openComposer();
   byId('promptButton').onclick = () => openComposer();
   byId('mobileCompose').onclick = () => openComposer();
+  byId('resumeDraftButton').onclick = () => openComposer(null, true);
+  byId('saveDraftButton').onclick = () => {
+    if (saveComposerDraft()) {
+      hideModal('postBackdrop');
+      toast('Draf tersimpan di browser ini.');
+    } else {
+      byId('postError').textContent = 'Tambahkan judul, cerita, topik, atau ilustrasi sebelum menyimpan draf.';
+    }
+  };
   byId('postImage').addEventListener('change', event => {
     const input = event.currentTarget;
     const file = input.files?.[0];
@@ -1046,6 +1515,9 @@
     }
     removeComposerIllustration = false;
     drawingStrokes = [];
+    drawingUndoActions = [];
+    drawingRedoActions = [];
+    selectedDrawingObject = null;
     redrawCanvas();
     setPostImagePreview(URL.createObjectURL(file), true);
     byId('removePostImage').textContent = 'Batalkan foto baru';
@@ -1064,63 +1536,112 @@
     setPostImagePreview(removeComposerIllustration ? null : originalComposerIllustrationUrl);
     byId('removePostImage').textContent = removeComposerIllustration ? 'Pulihkan foto' : 'Hapus foto';
   });
-    byId('postBody').addEventListener('input', event => byId('charCount').textContent = `${event.target.value.length} / 1600`);
+    byId('postBody').addEventListener('input', event => {
+    byId('charCount').textContent = `${event.target.value.length} / 1600`;
+    scheduleDraftSave();
+  });
+  ['postTitle', 'postTags'].forEach(id => byId(id).addEventListener('input', scheduleDraftSave));
+  byId('postCategory').addEventListener('change', scheduleDraftSave);
+  byId('drawSize').addEventListener('change', scheduleDraftSave);
+  byId('drawTextValue').addEventListener('input', scheduleDraftSave);
+  byId('drawTextSize').addEventListener('change', scheduleDraftSave);
 
   document.querySelectorAll('[data-draw-color]').forEach(button => button.addEventListener('click', () => {
     drawingColor = button.dataset.drawColor;
     eraserActive = false;
     syncDrawingTools();
     document.querySelectorAll('[data-draw-color]').forEach(colorButton => colorButton.classList.toggle('selected', colorButton === button));
+    scheduleDraftSave();
   }));
   document.querySelectorAll('[data-draw-tool]').forEach(button => button.addEventListener('click', () => {
     activeDrawTool = button.dataset.drawTool;
     eraserActive = false;
+    selectedDrawingObject = null;
     syncDrawingTools();
+    redrawCanvas();
+    scheduleDraftSave();
   }));
+  byId('fillShapeButton').addEventListener('click', () => {
+    fillShapes = !fillShapes;
+    syncDrawingTools();
+    scheduleDraftSave();
+  });
   byId('eraserButton').addEventListener('click', () => {
     eraserActive = !eraserActive;
+    selectedDrawingObject = null;
     syncDrawingTools();
-  });
-  byId('undoDrawing').addEventListener('click', () => {
-    drawingStrokes.pop();
     redrawCanvas();
   });
+  byId('undoDrawing').addEventListener('click', undoCanvasAction);
+  byId('redoDrawing').addEventListener('click', redoCanvasAction);
   byId('clearDrawing').addEventListener('click', () => {
+    if (!drawingStrokes.length) return;
+    const previous = drawingStrokes.slice();
     drawingStrokes = [];
+    selectedDrawingObject = null;
+    recordDrawingAction({ type: 'clear', previous });
     redrawCanvas();
+    scheduleDraftSave();
   });
+  byId('deleteDrawingObject').addEventListener('click', deleteSelectedDrawingObject);
   drawingCanvas.addEventListener('pointerdown', event => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (byId('postImage').files?.length) {
       byId('postImage').value = '';
       setPostImagePreview(removeComposerIllustration ? null : originalComposerIllustrationUrl);
       byId('removePostImage').textContent = removeComposerIllustration ? 'Pulihkan foto' : 'Hapus foto';
+      drawingStrokes = [];
+      drawingUndoActions = [];
+      drawingRedoActions = [];
+      selectedDrawingObject = null;
     }
     event.preventDefault();
-    const bounds = drawingCanvas.getBoundingClientRect();
-    const point = {
-      x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
-      y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
-    };
+    const point = drawingPointFromEvent(event);
+    if (activeDrawTool === 'select' && !eraserActive) {
+      beginObjectTransform(point);
+      drawingCanvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (activeDrawTool === 'text' && !eraserActive) {
+      const text = byId('drawTextValue').value.trim();
+      if (!text) {
+        byId('drawHint').textContent = 'Tulis teks di kotak sebelum memilih tempatnya.';
+        return;
+      }
+      const stroke = {
+        tool: 'text', text, fontSize: Number(byId('drawTextSize').value),
+        color: drawingColor, width: 1, points: [point]
+      };
+      drawingStrokes.push(stroke);
+      recordDrawingAction({ type: 'stroke', stroke });
+      selectedDrawingObject = stroke;
+      redrawCanvas();
+      scheduleDraftSave();
+      drawingCanvas.setPointerCapture(event.pointerId);
+      return;
+    }
     activeStroke = {
       tool: eraserActive ? 'eraser' : activeDrawTool,
       color: drawingColor,
       erase: eraserActive,
+      fill: fillShapes,
       width: Number(byId('drawSize').value),
       points: [point]
     };
     drawingStrokes.push(activeStroke);
+    selectedDrawingObject = null;
     drawingCanvas.setPointerCapture(event.pointerId);
     redrawCanvas();
   });
   drawingCanvas.addEventListener('pointermove', event => {
+    if (activeTransform) {
+      event.preventDefault();
+      updateObjectTransform(drawingPointFromEvent(event));
+      return;
+    }
     if (!activeStroke) return;
     event.preventDefault();
-    const bounds = drawingCanvas.getBoundingClientRect();
-    const point = {
-      x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
-      y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
-    };
+    const point = drawingPointFromEvent(event);
     const previous = activeStroke.points[activeStroke.points.length - 1];
     activeStroke.points.push(point);
     if (activeStroke.tool === 'pen' || activeStroke.tool === 'eraser') {
@@ -1129,7 +1650,15 @@
       redrawCanvas();
     }
   });
-  const finishStroke = () => { activeStroke = null; redrawCanvas(); };
+  const finishStroke = () => {
+    if (finishObjectTransform()) return;
+    if (!activeStroke) return;
+    const stroke = activeStroke;
+    activeStroke = null;
+    recordDrawingAction({ type: 'stroke', stroke });
+    redrawCanvas();
+    scheduleDraftSave();
+  };
   drawingCanvas.addEventListener('pointerup', finishStroke);
   drawingCanvas.addEventListener('pointercancel', finishStroke);
   syncDrawingTools();
@@ -1215,6 +1744,7 @@
       return;
     }
     submit.disabled = false;
+    if (!wasEditing) clearComposerDraft();
     setPostImagePreview(null);
     byId('postImage').value = '';
     originalComposerIllustrationUrl = null;
@@ -1247,12 +1777,14 @@
   async function init() {
     if (!supabase) {
       setSetupNotice('Tambahkan URL dan publishable key Supabase yang valid di supabase-config.js untuk mengaktifkan akun.');
+      loadBookmarkData();
       render();
       return;
     }
     const { data, error } = await supabase.auth.getSession();
     if (error) setSetupNotice(`Tidak bisa memeriksa sesi: ${friendlyError(error)}`);
     authUser = data?.session?.user || null;
+    loadBookmarkData();
     render();
     await refreshPosts();
     await refreshNotifications();
@@ -1260,6 +1792,7 @@
     window.addEventListener('focus', refreshNotifications);
     supabase.auth.onAuthStateChange((_event, session) => {
       authUser = session?.user || null;
+      loadBookmarkData();
       notifications = [];
       notificationError = '';
       notificationOpen = false;
