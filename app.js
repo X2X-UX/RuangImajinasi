@@ -26,6 +26,7 @@
   let activeStroke = null;
   let drawingColor = '#315e46';
   let eraserActive = false;
+  let activeDrawTool = 'pen';
   let originalComposerIllustrationUrl = null;
   let removeComposerIllustration = false;
   let postImagePreviewObjectUrl = null;
@@ -92,30 +93,99 @@
     context.stroke();
   }
 
+  function paintShape(context, stroke) {
+    const start = stroke.points[0];
+    const end = stroke.points[stroke.points.length - 1];
+    const x1 = start.x * drawingCanvas.width;
+    const y1 = start.y * drawingCanvas.height;
+    const x2 = end.x * drawingCanvas.width;
+    const y2 = end.y * drawingCanvas.height;
+    const width = x2 - x1;
+    const height = y2 - y1;
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const right = Math.max(x1, x2);
+    const bottom = Math.max(y1, y2);
+
+    context.save();
+    context.strokeStyle = stroke.erase ? '#ffffff' : stroke.color;
+    context.lineWidth = stroke.width;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.beginPath();
+
+    if (stroke.tool === 'line') {
+      context.moveTo(x1, y1);
+      context.lineTo(x2, y2);
+    } else if (stroke.tool === 'arrow') {
+      const length = Math.hypot(width, height);
+      if (length < 1) {
+        context.arc(x1, y1, Math.max(1, stroke.width / 2), 0, Math.PI * 2);
+      } else {
+        const angle = Math.atan2(height, width);
+        const headLength = Math.min(26, Math.max(10, length * 0.32));
+        const spread = Math.PI / 6;
+        context.moveTo(x1, y1);
+        context.lineTo(x2, y2);
+        context.moveTo(x2 - headLength * Math.cos(angle - spread), y2 - headLength * Math.sin(angle - spread));
+        context.lineTo(x2, y2);
+        context.lineTo(x2 - headLength * Math.cos(angle + spread), y2 - headLength * Math.sin(angle + spread));
+      }
+    } else if (stroke.tool === 'rectangle') {
+      context.rect(left, top, right - left, bottom - top);
+    } else if (stroke.tool === 'ellipse') {
+      context.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.max((right - left) / 2, stroke.width / 2), Math.max((bottom - top) / 2, stroke.width / 2), 0, 0, Math.PI * 2);
+    } else if (stroke.tool === 'triangle') {
+      context.moveTo((left + right) / 2, top);
+      context.lineTo(right, bottom);
+      context.lineTo(left, bottom);
+      context.closePath();
+    }
+
+    context.stroke();
+    context.restore();
+  }
+
+  function paintDrawingStroke(context, stroke) {
+    if (!stroke.points.length) return;
+    if (stroke.tool && !['pen', 'eraser'].includes(stroke.tool)) {
+      paintShape(context, stroke);
+      return;
+    }
+    paintSegment(context, stroke, stroke.points[0]);
+    for (let index = 1; index < stroke.points.length; index += 1) {
+      paintSegment(context, stroke, stroke.points[index - 1], stroke.points[index]);
+    }
+  }
+
   function redrawCanvas() {
     drawingContext.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     drawingContext.fillStyle = '#ffffff';
     drawingContext.fillRect(0, 0, drawingCanvas.width, drawingCanvas.height);
-    for (const stroke of drawingStrokes) {
-      if (!stroke.points.length) continue;
-      paintSegment(drawingContext, stroke, stroke.points[0]);
-      for (let index = 1; index < stroke.points.length; index++) {
-        paintSegment(drawingContext, stroke, stroke.points[index - 1], stroke.points[index]);
-      }
-    }
+    drawingStrokes.forEach(stroke => paintDrawingStroke(drawingContext, stroke));
     byId('undoDrawing').disabled = drawingStrokes.length === 0;
     byId('clearDrawing').disabled = drawingStrokes.length === 0;
     byId('drawHint').textContent = drawingStrokes.length
       ? 'Ilustrasi ini akan tampil bersama post-mu.'
-      : 'Gunakan mouse, stylus, atau sentuhan untuk menggambar.';
+      : 'Pilih pensil atau bentuk, lalu seret di kanvas.';
+  }
+
+  function syncDrawingTools() {
+    document.querySelectorAll('[data-draw-tool]').forEach(button => {
+      const selected = !eraserActive && button.dataset.drawTool === activeDrawTool;
+      button.classList.toggle('selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+    byId('eraserButton').classList.toggle('selected', eraserActive);
+    byId('eraserButton').setAttribute('aria-pressed', String(eraserActive));
   }
 
   function resetDrawing() {
     drawingStrokes = [];
     activeStroke = null;
     eraserActive = false;
-    byId('eraserButton').classList.remove('selected');
-    byId('eraserButton').setAttribute('aria-pressed', 'false');
+    activeDrawTool = 'pen';
+    syncDrawingTools();
     redrawCanvas();
   }
 
@@ -999,14 +1069,17 @@
   document.querySelectorAll('[data-draw-color]').forEach(button => button.addEventListener('click', () => {
     drawingColor = button.dataset.drawColor;
     eraserActive = false;
-    byId('eraserButton').classList.remove('selected');
-    byId('eraserButton').setAttribute('aria-pressed', 'false');
+    syncDrawingTools();
     document.querySelectorAll('[data-draw-color]').forEach(colorButton => colorButton.classList.toggle('selected', colorButton === button));
+  }));
+  document.querySelectorAll('[data-draw-tool]').forEach(button => button.addEventListener('click', () => {
+    activeDrawTool = button.dataset.drawTool;
+    eraserActive = false;
+    syncDrawingTools();
   }));
   byId('eraserButton').addEventListener('click', () => {
     eraserActive = !eraserActive;
-    byId('eraserButton').classList.toggle('selected', eraserActive);
-    byId('eraserButton').setAttribute('aria-pressed', String(eraserActive));
+    syncDrawingTools();
   });
   byId('undoDrawing').addEventListener('click', () => {
     drawingStrokes.pop();
@@ -1030,6 +1103,7 @@
       y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))
     };
     activeStroke = {
+      tool: eraserActive ? 'eraser' : activeDrawTool,
       color: drawingColor,
       erase: eraserActive,
       width: Number(byId('drawSize').value),
@@ -1037,7 +1111,6 @@
     };
     drawingStrokes.push(activeStroke);
     drawingCanvas.setPointerCapture(event.pointerId);
-    paintSegment(drawingContext, activeStroke, point);
     redrawCanvas();
   });
   drawingCanvas.addEventListener('pointermove', event => {
@@ -1050,11 +1123,16 @@
     };
     const previous = activeStroke.points[activeStroke.points.length - 1];
     activeStroke.points.push(point);
-    paintSegment(drawingContext, activeStroke, previous, point);
+    if (activeStroke.tool === 'pen' || activeStroke.tool === 'eraser') {
+      paintSegment(drawingContext, activeStroke, previous, point);
+    } else {
+      redrawCanvas();
+    }
   });
-  const finishStroke = () => { activeStroke = null; };
+  const finishStroke = () => { activeStroke = null; redrawCanvas(); };
   drawingCanvas.addEventListener('pointerup', finishStroke);
   drawingCanvas.addEventListener('pointercancel', finishStroke);
+  syncDrawingTools();
   redrawCanvas();
 
   byId('postForm').onsubmit = async event => {
